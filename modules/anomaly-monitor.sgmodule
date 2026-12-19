@@ -1,0 +1,15 @@
+#!name=异常连接提醒
+#!desc=每分钟读取 Clash 连接快照，按新域名、裸IP、非标准端口、上传异常、规律心跳、深夜活动打分，达到阈值才通知。先学习几天只记录不提醒。需要开启外部控制器（本机）。
+#!arguments=控制器地址:http://127.0.0.1:9090,密钥:,学习天数:5,提醒阈值:4,白名单:
+#!arguments-desc=先到 Clash「更多 › 客户端设置 › 外部控制器」选择“本机”，把页面上的地址和密钥填到这里。白名单填主域名，多个用分号隔开，例如 example.com;foo.cn。学习天数内只记录不提醒。
+
+[Rule]
+# 控制器在本机回环地址，必须直连，不能走代理节点
+IP-CIDR,127.0.0.1/32,DIRECT,no-resolve
+
+[Script]
+异常连接检查 = type=cron, cronexp="* * * * *", timeout=15, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/scripts/anomaly-monitor.js, argument=controller={{{控制器地址}}}&secret={{{密钥}}}&learnDays={{{学习天数}}}&threshold={{{提醒阈值}}}&whitelist={{{白名单}}}
+异常连接面板 = type=generic, timeout=10, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/scripts/anomaly-monitor.js, argument=mode=panel
+
+[Panel]
+异常连接面板 = title=异常连接提醒, content=还没有运行过, script-name=异常连接面板, update-interval=600
