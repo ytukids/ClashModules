@@ -1,0 +1,9 @@
+#!name=网易云音乐每日签到
+#!desc=试点 v1：打开 music.163.com 网页版时抓取登录 Cookie 存本地（不外发），每天 8:10 自动调官方签到接口（App端+PC端各一次），结果弹通知。只解密 music.163.com 一个域名。
+
+[Script]
+网易云抓凭证 = type=http-request, pattern=^https://music\.163\.com/weapi/, requires-body=false, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/scripts/netease-checkin.js
+网易云签到 = type=cron, cronexp="10 8 * * *", timeout=30, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/scripts/netease-checkin.js
+
+[MITM]
+hostname = %APPEND% music.163.com
