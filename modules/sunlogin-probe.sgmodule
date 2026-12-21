@@ -1,0 +1,13 @@
+#!name=向日葵签到诊断（临时）
+#!desc=只记录 store-api.oray.com 与 webapi.sunlogin.oray.com 的请求结构（方法/脱敏路径/参数名/请求头名/Cookie名/响应字段名），不记录任何值。相同接口只通知一次，汇总看面板。诊断完删除。
+
+[Script]
+向日葵诊断请求 = type=http-request, pattern=^https://(store-api\.oray\.com|webapi\.sunlogin\.oray\.com)/, requires-body=true, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/scripts/sunlogin-probe.js
+向日葵诊断响应 = type=http-response, pattern=^https://(store-api\.oray\.com|webapi\.sunlogin\.oray\.com)/, requires-body=true, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/scripts/sunlogin-probe.js
+向日葵诊断面板 = type=generic, timeout=10, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/scripts/sunlogin-probe.js, argument=mode=panel
+
+[Panel]
+向日葵诊断面板 = title=向日葵签到诊断, content=还没有抓到请求, script-name=向日葵诊断面板, update-interval=60
+
+[MITM]
+hostname = %APPEND% store-api.oray.com, webapi.sunlogin.oray.com
