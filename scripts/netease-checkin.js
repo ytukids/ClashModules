@@ -1,10 +1,11 @@
-// 网易云音乐每日签到 v4.1（2026-12-21，v4 安全收窄版）
-// 经验签到：dailyTask type=0 +3 / type=1 +2（已实测成功）。
-// 云贝签到：pointmall/user/sign。先试免加密 api/ 镜像；不行再走官方 weapi 加密
-//   （双层 AES-128-CBC + RSA 加密随机密钥，纯 JS 实现，加密函数已与 Node crypto 对照验证）。
-//   api 已签成功则跳过 weapi，避免重复签。凭证只存本地，出站只有 music.163.com。
-// v4.1 唯一改动：只保存/发送签到必需的 MUSIC_U 与 __csrf 两个 Cookie，
-//   其余 Cookie 不落盘；旧版已存的整串 Cookie 首次运行会自动收窄覆盖。
+// 网易云音乐每日签到 v4.2（2026-12-24）
+// 三条线分开签、分开报，互不冒充：
+// 1) 经验签到：dailyTask type=0 / type=1。
+// 2) 云贝签到：pointmall/user/sign，先试免加密 api/ 镜像，不行走 weapi 加密。
+// 3) 黑胶乐签（成长值打卡）：weapi/vip-center-bff/task/sign，v4.2 新增。
+//    v4.1 没覆盖这条线，App 里黑胶乐签 23/24 日没打上就是这个原因。
+// 凭证只保存/发送必需的 MUSIC_U 与 __csrf 两个 Cookie，其余不落盘；
+// 出站只有 music.163.com 与 interface3.music.163.com（均为网易官方域名）。
 
 const KEY = "ncm_cookie_v1";
 const NAME = "网易云签到";
@@ -152,9 +153,15 @@ if (typeof $request !== "undefined" && $request && $request.headers) {
     } catch (e) { weapiBody = null; }
     const steps = [
       { label: "经验移动", method: "get", url: "https://music.163.com/api/point/dailyTask?type=0",
-        parse: (j) => j.code === 200 ? "成功 +" + (j.point || 0) + "经验" : j.code === -2 ? "今日已签" : "code=" + j.code },
+        parse: (j) => j.code === 200 ? ((j.point || 0) > 0 ? "成功 +" + j.point + "经验" : "code=200 +0经验(未加)") : j.code === -2 ? "今日已签" : "code=" + j.code },
       { label: "经验网页", method: "get", url: "https://music.163.com/api/point/dailyTask?type=1",
-        parse: (j) => j.code === 200 ? "成功 +" + (j.point || 0) + "经验" : j.code === -2 ? "今日已签" : "code=" + j.code },
+        parse: (j) => j.code === 200 ? ((j.point || 0) > 0 ? "成功 +" + j.point + "经验" : "code=200 +0经验(未加)") : j.code === -2 ? "今日已签" : "code=" + j.code },
+      { label: "黑胶乐签", method: "post",
+        url: "https://interface3.music.163.com/weapi/vip-center-bff/task/sign?csrf_token=" + csrf,
+        body: weapiBody, skipIf: () => !weapiBody,
+        skipNote: () => "加密失败(环境不支持BigInt)",
+        parse: (j) => j.code === 200 && j.data ? "打卡成功" :
+          "code=" + j.code + " data=" + j.data + (j.message ? " " + j.message : "") },
       { label: "云贝(api)", method: "get", url: "https://music.163.com/api/pointmall/user/sign",
         parse: (j) => { if (j.data && j.data.sign) apiSigned = true; return signParse(j); } },
       { label: "云贝(weapi)", method: "post",
@@ -167,7 +174,7 @@ if (typeof $request !== "undefined" && $request && $request.headers) {
     ];
     let idx = 0;
     const next = () => {
-      if (idx >= steps.length) { notify(results.join("；"), "云贝 sign=true 为签成功，false 为今日已签"); $done(); return; }
+      if (idx >= steps.length) { notify("v4.2 " + results.join("；"), "黑胶乐签看 App 打卡时间线；云贝 sign=false 为今日已签"); $done(); return; }
       const s = steps[idx++];
       if (s.skipIf && s.skipIf()) { results.push(s.label + " " + s.skipNote()); next(); return; }
       const opt = { url: s.url, headers: Object.assign({}, H) };
