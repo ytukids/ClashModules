@@ -1,11 +1,14 @@
-// 网易云音乐每日签到 v4.2（2026-12-24）
+// 网易云音乐每日签到 v4.3（2026-12-29）
 // 三条线分开签、分开报，互不冒充：
 // 1) 经验签到：dailyTask type=0 / type=1。
 // 2) 云贝签到：pointmall/user/sign，先试免加密 api/ 镜像，不行走 weapi 加密。
-// 3) 黑胶乐签（成长值打卡）：weapi/vip-center-bff/task/sign，v4.2 新增。
-//    v4.1 没覆盖这条线，App 里黑胶乐签 23/24 日没打上就是这个原因。
+// 3) 黑胶乐签（月历打卡）：v4.2 只发 sign 一条、打的还是 interface3 变体，
+//    服务端回 data=true 但日历没落记录（2026-12-28 干净验证灰着，实锤）。
+//    v4.3 按参考实现（heybox-checkin / chaunsin）改三步，全部走 music.163.com：
+//    sign → 拉当日详情（缺这步乐签不生效）→ 回查乐签卡片今日 sign 状态。
+//    通知报回查结果，不再只报 sign 返回值。
 // 凭证只保存/发送必需的 MUSIC_U 与 __csrf 两个 Cookie，其余不落盘；
-// 出站只有 music.163.com 与 interface3.music.163.com（均为网易官方域名）。
+// 出站只有 music.163.com（网易官方域名）。
 
 const KEY = "ncm_cookie_v1";
 const NAME = "网易云签到";
@@ -145,23 +148,42 @@ if (typeof $request !== "undefined" && $request && $request.headers) {
     const results = [];
     let apiSigned = false;
     const signParse = (j) => "code=" + j.code + " sign=" + (j.data ? j.data.sign : j.sign);
-    let weapiBody = null;
-    try {
-      const enc = weapiEncrypt({ csrf_token: csrf });
-      weapiBody = "params=" + encodeURIComponent(enc.params) +
-                  "&encSecKey=" + encodeURIComponent(enc.encSecKey);
-    } catch (e) { weapiBody = null; }
+    const mkBody = (payload) => {
+      try {
+        const enc = weapiEncrypt(payload);
+        return "params=" + encodeURIComponent(enc.params) +
+               "&encSecKey=" + encodeURIComponent(enc.encSecKey);
+      } catch (e) { return null; }
+    };
+    const weapiBody = mkBody({ csrf_token: csrf });
+    const detailBody = mkBody({ signDayTime: String(Date.now()), type: "1", csrf_token: csrf });
+    const cardBody = mkBody({ type: "1", csrf_token: csrf });
     const steps = [
       { label: "经验移动", method: "get", url: "https://music.163.com/api/point/dailyTask?type=0",
         parse: (j) => j.code === 200 ? ((j.point || 0) > 0 ? "成功 +" + j.point + "经验" : "code=200 +0经验(未加)") : j.code === -2 ? "今日已签" : "code=" + j.code },
       { label: "经验网页", method: "get", url: "https://music.163.com/api/point/dailyTask?type=1",
         parse: (j) => j.code === 200 ? ((j.point || 0) > 0 ? "成功 +" + j.point + "经验" : "code=200 +0经验(未加)") : j.code === -2 ? "今日已签" : "code=" + j.code },
-      { label: "黑胶乐签", method: "post",
-        url: "https://interface3.music.163.com/weapi/vip-center-bff/task/sign?csrf_token=" + csrf,
+      { label: "黑胶乐签sign", method: "post",
+        url: "https://music.163.com/weapi/vip-center-bff/task/sign?csrf_token=" + csrf,
         body: weapiBody, skipIf: () => !weapiBody,
         skipNote: () => "加密失败(环境不支持BigInt)",
-        parse: (j) => j.code === 200 && j.data ? "打卡成功" :
-          "code=" + j.code + " data=" + j.data + (j.message ? " " + j.message : "") },
+        parse: (j) => "code=" + j.code + " data=" + j.data + (j.message ? " " + j.message : "") },
+      { label: "乐签详情", method: "post",
+        url: "https://music.163.com/weapi/vipnewcenter/app/level/user/checkin/history/detail?csrf_token=" + csrf,
+        body: detailBody, skipIf: () => !detailBody,
+        skipNote: () => "加密失败(环境不支持BigInt)",
+        parse: (j) => "code=" + j.code +
+          (j.data && j.data.monthCheckInTotalDay !== undefined ? " 本月已打" + j.data.monthCheckInTotalDay + "天" : "") },
+      { label: "乐签回查", method: "post",
+        url: "https://music.163.com/weapi/vipnewcenter/app/minidesk/music/sign/pc?csrf_token=" + csrf,
+        body: cardBody, skipIf: () => !cardBody,
+        skipNote: () => "加密失败(环境不支持BigInt)",
+        parse: (j) => {
+          const list = (j.data && j.data.signInfoList) || [];
+          const today = list.filter((x) => x && x.today)[0];
+          if (!today) return "code=" + j.code + " 无今日项";
+          return today.sign ? "今日已打卡(真成功)" : "今日未打卡(没打上)";
+        } },
       { label: "云贝(api)", method: "get", url: "https://music.163.com/api/pointmall/user/sign",
         parse: (j) => { if (j.data && j.data.sign) apiSigned = true; return signParse(j); } },
       { label: "云贝(weapi)", method: "post",
@@ -174,7 +196,7 @@ if (typeof $request !== "undefined" && $request && $request.headers) {
     ];
     let idx = 0;
     const next = () => {
-      if (idx >= steps.length) { notify("v4.2 " + results.join("；"), "黑胶乐签看 App 打卡时间线；云贝 sign=false 为今日已签"); $done(); return; }
+      if (idx >= steps.length) { notify("v4.3 " + results.join("；"), "黑胶乐签以回查为准；云贝 sign=false 为今日已签"); $done(); return; }
       const s = steps[idx++];
       if (s.skipIf && s.skipIf()) { results.push(s.label + " " + s.skipNote()); next(); return; }
       const opt = { url: s.url, headers: Object.assign({}, H) };
