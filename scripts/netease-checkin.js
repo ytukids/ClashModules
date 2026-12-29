@@ -185,7 +185,7 @@ if (typeof $request !== "undefined" && $request && $request.headers) {
           return today.sign ? "今日已打卡(真成功)" : "今日未打卡(没打上)";
         } },
       { label: "云贝(api)", method: "get", url: "https://music.163.com/api/pointmall/user/sign",
-        parse: (j) => { if (j.data && j.data.sign) apiSigned = true; return signParse(j); } },
+        parse: (j) => { if (j.code === 200) apiSigned = true; return signParse(j); } },
       { label: "云贝(weapi)", method: "post",
         url: "https://music.163.com/weapi/pointmall/user/sign?csrf_token=" + csrf,
         body: weapiBody, skipIf: () => apiSigned || !weapiBody,
