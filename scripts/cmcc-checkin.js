@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v3.3（Clash 模块脚本）
+// 中国移动 App 每日签到 v3.4（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -312,18 +312,19 @@ async function mintCookie() {
   });
   const tsMs = String(Date.now());
   const nonce = String(10000000 + Math.floor(Math.random() * 90000000));
-  const path = "/biz-orange/LN/uamonekeylogin/autoLogin";
+  const path = tplMeta.src || "/biz-orange/LN/uamonekeylogin/autoLogin";
+  const mintUrl = "https://client.app.coc.10086.cn" + path;
   const xtoken = aesCbcEncrypt("bAIgvwAuA4tbDr9d", "9791027341711819",
     tpl.xk + "_" + path + "_" + tsMs + "_" + nonce);
   st.ts = now;
   $persistentStore.write(JSON.stringify(st), KEY_MINT);
   const r = await http({
     method: "POST",
-    url: AUTOLOGIN_URL,
+    url: mintUrl,
     headers: {
       "x-qen": tplMeta.qen || "14",
       "Accept": "*/*",
-      "xs": md5hex(AUTOLOGIN_URL + "_" + plain + "_Leadeon/SecurityOrganization"),
+      "xs": md5hex(mintUrl + "_" + plain + "_Leadeon/SecurityOrganization"),
       "x-sign": md5hex(xtoken + "_" + tsMs + "_" + nonce + "_" + jsid),
       "x-nonce": nonce,
       "x-token": xtoken,
@@ -746,9 +747,15 @@ if (typeof $request !== "undefined" && $request && $request.url) {
           ua: h["User-Agent"] || h["user-agent"] || ""
         });
         const oldRaw = $persistentStore.read(KEY_TEMPLATE);
-        let oldPlain = oldRaw;
-        try { const o = JSON.parse(oldRaw || ""); if (o && o.plain) oldPlain = o.plain; } catch (e) {}
-        if (oldPlain !== plain) {
+        let oldPlain = oldRaw, oldSrc = "";
+        try {
+          const o = JSON.parse(oldRaw || "");
+          if (o && o.plain) { oldPlain = o.plain; oldSrc = o.src || ""; }
+        } catch (e) {}
+        const newSrc = $request.url.split("?")[0];
+        const downgrade = oldSrc.indexOf("autoLogin") !== -1 &&
+          newSrc.indexOf("autoLogin") === -1;
+        if (oldPlain !== plain && !downgrade) {
           $persistentStore.write(wrapped, KEY_TEMPLATE);
           notify("一键登录模板已保存", "来源 " +
             $request.url.split("?")[0].replace("https://client.app.coc.10086.cn", "") +
