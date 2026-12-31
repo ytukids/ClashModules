@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v3（Clash 模块脚本）
+// 中国移动 App 每日签到 v3.1（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -726,11 +726,11 @@ async function runSeed(ticket) {
 
 if (typeof $request !== "undefined" && $request && $request.url) {
   // ---- 抓取模式 ----
-  if ($request.url.indexOf("/uamonekeylogin/autoLogin") !== -1) {
+  if ($request.url.indexOf("/biz-orange/") !== -1) {
     try {
       const plain = aesCbcDecrypt("tVkdaRWRY0ZkV1Vr", "VjFSQ1ZtVkQxRTlQ", $request.body || "");
       const tpl = plain ? JSON.parse(plain) : null;
-      if (tpl && tpl.xk && tpl.tel) {
+      if (tpl && tpl.xk && tpl.tel && tpl.reqBody && tpl.reqBody.cellNum) {
         if ($persistentStore.read(KEY_TEMPLATE) !== plain) {
           $persistentStore.write(plain, KEY_TEMPLATE);
           notify("一键登录模板已保存", "签到凭证过期时脚本可自动现签新会话，不用再手动抓");
