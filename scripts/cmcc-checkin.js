@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v2.2（Clash 模块脚本）
+// 中国移动 App 每日签到 v2.3（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -447,17 +447,24 @@ if (typeof $request !== "undefined" && $request && $request.url) {
       };
       const old = $persistentStore.read(KEY_CRED);
       const serialized = JSON.stringify(cred);
+      // App 请求体里若带 jwtToken 一并存下：token 本身可能已过期，
+      // App 靠 jwt 登录，脚本只存 token 会一直报登录状态已过期。
+      const capJwt = payload.jwtToken || "";
+      const fieldNames = Object.keys(payload).join(",");
       if (old !== serialized) {
         $persistentStore.write(serialized, KEY_CRED);
         $persistentStore.write(String(Date.now()), KEY_TS);
-        $persistentStore.write(null, KEY_JWT);
-        notify("凭证已保存", "每天 8:20 自动签到，可在模块里手动运行「中国移动签到」测试");
+        $persistentStore.write(capJwt || null, KEY_JWT);
+        notify("凭证已保存", "每天 8:20 自动签到，可在模块里手动运行「中国移动签到」测试" +
+          (capJwt ? "（含 jwt）" : "（无 jwt）") + " 字段：" + fieldNames);
       } else {
         // 抓到的与本地相同也报一声，确认抓取确实触发了（60 秒内只报一次）
         const lastTs = parseInt($persistentStore.read(KEY_TS) || "0", 10);
         $persistentStore.write(String(Date.now()), KEY_TS);
+        if (capJwt) $persistentStore.write(capJwt, KEY_JWT);
         if (Date.now() - lastTs > 60000) {
-          notify("凭证已确认", "抓到的凭证与本地相同，无需更新");
+          notify("凭证已确认", "抓到的凭证与本地相同" +
+            (capJwt ? "，jwt 已更新" : "（无 jwt）") + " 字段：" + fieldNames);
         }
       }
     }
