@@ -1,0 +1,11 @@
+#!name=中国移动每日签到
+#!desc=v1：进中国移动 App 签到页时抓取登录凭证存本地（不外发），每天 8:20 自动签到+回查+领累计奖励，结果弹通知。只解密 wx.10086.cn 一个域名。凭证约 30 天过期，过期进签到页重新抓；35 天未更新自动清空。删模块前在面板把「清空数据」填 1 并手动运行一次定时脚本，不留孤儿数据。
+#!arguments=clear:0
+#!arguments-desc=清空数据：填 1 后手动运行「中国移动签到」脚本，删除本地凭证和时间戳；平时保持 0。
+
+[Script]
+中国移动抓凭证 = type=http-request, pattern=^https://wx\.10086\.cn/qwhdsso/appTokenLogin, requires-body=true, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/scripts/cmcc-checkin.js
+中国移动签到 = type=cron, cronexp="20 8 * * *", timeout=60, argument=clear={{{clear}}}, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/scripts/cmcc-checkin.js
+
+[MITM]
+hostname = %APPEND% wx.10086.cn
