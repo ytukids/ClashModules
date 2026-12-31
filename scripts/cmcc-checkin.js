@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v3.1（Clash 模块脚本）
+// 中国移动 App 每日签到 v3.2（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -833,10 +833,12 @@ if (typeof $request !== "undefined" && $request && $request.url) {
     } else {
       let cred = null;
       try { cred = JSON.parse(raw); } catch (e) { /* 落到下方报错 */ }
-      if (!cred || !cred.token) {
+      if ((!cred || !cred.token) && !$persistentStore.read(KEY_JWT) &&
+          !$persistentStore.read(KEY_TEMPLATE)) {
         notify("凭证损坏", "面板「清空数据」填 1 清掉后，进 App 签到页重新抓取");
         $done();
       } else {
+        cred = cred || {};
         (async function () {
           const result = await runCheckin(cred);
           const lines = result.lines.slice();
