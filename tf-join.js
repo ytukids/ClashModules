@@ -43,5 +43,10 @@ async function run() {
     $persistentStore.write(done.join(','), 'tf_done');
     $notification.post('🎉 ' + name, 'TestFlight 加入成功', '可以关闭本模块了');
   }
+  const remain = (arg.ids || '').split(',').map(x => x.trim()).filter(x => x && !done.includes(x));
+  if (!remain.length) {
+    KEYS.forEach(k => $persistentStore.write('', k));
+    $notification.post('TF 全部加入完毕', '本地会话数据已自动清空', '可以删除本模块了，不留孤儿数据');
+  }
   $done();
 }
