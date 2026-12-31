@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v3.9（Clash 模块脚本）
+// 中国移动 App 每日签到 v4.0（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -285,16 +285,16 @@ function aesCbcDecrypt(keyStr, ivStr, b64) {
 // 间隔 10 分钟、命中风控码按码静默，绝不连打。
 const AUTOLOGIN_URL = "https://client.app.coc.10086.cn/biz-orange/LN/uamonekeylogin/autoLogin";
 const MINT_SILENCE = { "233031": 600, "214100": 7200, "214103": 86400, "213245": 7200 };
-async function mintCookie() {
+async function mintCookie(forcePath) {
   const now = Date.now();
   let st = {};
   try { st = JSON.parse($persistentStore.read(KEY_MINT) || "{}"); } catch (e) { st = {}; }
-  if (st.cookie && st.cookieTs && now - st.cookieTs < 8 * 3600 * 1000)
+  if (!forcePath && st.cookie && st.cookieTs && now - st.cookieTs < 8 * 3600 * 1000)
     return { cookie: st.cookie, cached: true };
   if (st.blockedUntil && st.blockedUntil > now)
     return { error: "风控静默中（" + (st.code || "") + "），" +
       Math.ceil((st.blockedUntil - now) / 60000) + " 分钟后再试" };
-  if (st.ts && now - st.ts < 600 * 1000)
+  if (!forcePath && st.ts && now - st.ts < 600 * 1000)
     return { error: "现签冷却中，" + Math.ceil((600000 - (now - st.ts)) / 60000) + " 分钟后再试" };
   let plain = $persistentStore.read(KEY_TEMPLATE);
   if (!plain) return { error: "未抓到一键登录模板（冷启动中国移动 App 一次）" };
@@ -312,7 +312,7 @@ async function mintCookie() {
   });
   const tsMs = String(Date.now());
   const nonce = String(10000000 + Math.floor(Math.random() * 90000000));
-  const path = tplMeta.src || "/biz-orange/LN/uamonekeylogin/autoLogin";
+  const path = forcePath || tplMeta.src || "/biz-orange/LN/uamonekeylogin/autoLogin";
   const mintUrl = "https://client.app.coc.10086.cn" + path;
   const xtoken = aesCbcEncrypt("bAIgvwAuA4tbDr9d", "9791027341711819",
     tpl.xk + "_" + path + "_" + tsMs + "_" + nonce);
@@ -454,8 +454,18 @@ async function runCheckin(cred) {
           $persistentStore.write(JSON.stringify(st), KEY_MINT);
         } catch (e) {}
         mintError = "缓存会话已失效，已清除";
-      } else mintError = "现签会话登录仍失败（Cookie段：" +
-        mint.cookie.split(";").map(function (x) { return x.split("=")[0].trim(); }).join(",") + "）";
+      } else {
+        mintError = "现签会话登录仍失败（Cookie段：" +
+          mint.cookie.split(";").map(function (x) { return x.split("=")[0].trim(); }).join(",") + "）";
+        const mint2 = await mintCookie("/biz-orange/LN/uamonekeylogin/autoLogin");
+        if (mint2.cookie) {
+          const r4 = await tryLogin(null, mint2.cookie);
+          if (!r4.err && okLogin(r4.json)) {
+            loginJson = r4.json; loginMethod = "现签新会话（一键登录线）";
+          } else mintError += "；一键登录线现签会话也被拒（Cookie段：" +
+            mint2.cookie.split(";").map(function (x) { return x.split("=")[0].trim(); }).join(",") + "）";
+        } else mintError += "；一键登录线现签：" + (mint2.error || "失败");
+      }
     } else mintError = mint.error || "";
   }
   if (!okLogin(loginJson)) {
