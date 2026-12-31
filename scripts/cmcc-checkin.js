@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v3.7（Clash 模块脚本）
+// 中国移动 App 每日签到 v3.8（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -426,25 +426,26 @@ async function runCheckin(cred) {
   const okLogin = function (j) {
     return !!(j && j.code === "SUCCESS" && j.data && j.data.url);
   };
-  let loginJson = null;
+  let loginJson = null, loginMethod = "";
   const storedJwt = $persistentStore.read(KEY_JWT);
   if (storedJwt) {
     const r1 = await tryLogin(storedJwt, "");
     if (r1.err) return fail("登录请求失败：" + r1.err);
-    if (okLogin(r1.json)) loginJson = r1.json;
+    if (okLogin(r1.json)) { loginJson = r1.json; loginMethod = "jwt续期"; }
     else $persistentStore.write(null, KEY_JWT);
   }
   if (!loginJson) {
     const r2 = await tryLogin(null, cred.token);
     if (r2.err) return fail("登录请求失败：" + r2.err);
     loginJson = r2.json;
+    if (okLogin(loginJson)) loginMethod = "抓取凭证";
   }
   let mintError = "";
   if (!okLogin(loginJson)) {
     const mint = await mintCookie();
     if (mint.cookie) {
       const r3 = await tryLogin(null, mint.cookie);
-      if (!r3.err && okLogin(r3.json)) loginJson = r3.json;
+      if (!r3.err && okLogin(r3.json)) { loginJson = r3.json; loginMethod = mint.cached ? "现签缓存会话" : "现签新会话"; }
       else if (mint.cached) {
         // 缓存会话已被回收，清掉它，下次运行（冷却后）重新现签
         try {
@@ -501,7 +502,7 @@ async function runCheckin(cred) {
     return d.date === today && d.status === "1";
   });
 
-  const lines = [];
+  const lines = ["登录方式：" + loginMethod];
   if (signedToday) {
     lines.push("今日已签到（累计 " + acc + " 天）");
   } else {
