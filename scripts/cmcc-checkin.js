@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v2.1（Clash 模块脚本）
+// 中国移动 App 每日签到 v2.2（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -9,7 +9,7 @@
 //   任务+领阳光值，凭证从 client.app.coc.10086.cn 请求 Cookie 抓取）。
 // 出站域名：wx.10086.cn、dev.coc.10086.cn。解密域名：wx.10086.cn、
 //   client.app.coc.10086.cn（仅匹配 cache_server 请求抓 Cookie）。
-// 存储键：cmcc_cred_v1、cmcc_ts_v1、cmcc_coc3_v1、cmcc_seed_state_v1。
+// 存储键：cmcc_cred_v1、cmcc_ts_v1、cmcc_coc3_v1、cmcc_seed_state_v1、cmcc_jwt_v1。
 // 清理：面板「清空数据」填 1 手动运行定时脚本即全清；凭证超过 35 天
 //   定时脚本自动清空并通知重新抓取。删模块前先跑一次清空，不留孤儿键。
 
@@ -91,31 +91,51 @@ async function runCheckin(cred) {
   const loginUrl = BASE + "/qwhdsso" + m[1];
 
   // 2. appTokenLogin 换活动页地址
-  const body = {
+  // jwt 与 token 不能同发：服务端优先校验 jwt，死 jwt 会连累新 token
+  // （参考实现 cmcc_sign.exchange_session 的实测结论）。先 jwt-only 续期，
+  // 失败清掉 jwt 再 token-only 回落引导。
+  const baseBody = {
     provinceCode: cred.provinceCode || "731",
     cityCode: cred.cityCode || "0731",
     userCheckId: cred.userCheckId || "",
     carrierOperator: cred.carrierOperator || "002",
     appVersionCode: cred.appVersionCode || "12.5.2",
-    took: 120 + Math.floor(Math.random() * 780),
-    jwtToken: $persistentStore.read(KEY_JWT) || null,
-    token: cred.token
+    took: 120 + Math.floor(Math.random() * 780)
   };
-  const login = await http({
-    method: "POST",
-    url: loginUrl,
-    headers: {
-      "User-Agent": UA,
-      "Content-Type": "application/json;charset=UTF-8",
-      "Accept-Language": "zh-CN,zh-Hans;q=0.9"
-    },
-    body: JSON.stringify(body),
-    timeout: 15
-  });
-  if (login.err) return fail("登录请求失败：" + login.err);
-  let loginJson;
-  try { loginJson = JSON.parse(login.data); } catch (e) { return fail("登录响应不是 JSON"); }
-  if (loginJson.code !== "SUCCESS" || !loginJson.data || !loginJson.data.url) {
+  async function tryLogin(jwtToken, token) {
+    const b = Object.assign({}, baseBody, { jwtToken: jwtToken, token: token });
+    const r = await http({
+      method: "POST",
+      url: loginUrl,
+      headers: {
+        "User-Agent": UA,
+        "Content-Type": "application/json;charset=UTF-8",
+        "Accept-Language": "zh-CN,zh-Hans;q=0.9"
+      },
+      body: JSON.stringify(b),
+      timeout: 15
+    });
+    if (r.err) return { err: r.err };
+    try { return { json: JSON.parse(r.data) }; }
+    catch (e) { return { err: "登录响应不是 JSON" }; }
+  }
+  const okLogin = function (j) {
+    return !!(j && j.code === "SUCCESS" && j.data && j.data.url);
+  };
+  let loginJson = null;
+  const storedJwt = $persistentStore.read(KEY_JWT);
+  if (storedJwt) {
+    const r1 = await tryLogin(storedJwt, "");
+    if (r1.err) return fail("登录请求失败：" + r1.err);
+    if (okLogin(r1.json)) loginJson = r1.json;
+    else $persistentStore.write(null, KEY_JWT);
+  }
+  if (!loginJson) {
+    const r2 = await tryLogin(null, cred.token);
+    if (r2.err) return fail("登录请求失败：" + r2.err);
+    loginJson = r2.json;
+  }
+  if (!okLogin(loginJson)) {
     const cleanMsg = String(loginJson.msg || "").replace(/错误码:\[[^\]]*\]/, "").trim();
     return fail("登录失败：" + (loginJson.code || "") + " " + cleanMsg +
       "（进 App 签到页重新抓取凭证）");
@@ -430,7 +450,15 @@ if (typeof $request !== "undefined" && $request && $request.url) {
       if (old !== serialized) {
         $persistentStore.write(serialized, KEY_CRED);
         $persistentStore.write(String(Date.now()), KEY_TS);
+        $persistentStore.write(null, KEY_JWT);
         notify("凭证已保存", "每天 8:20 自动签到，可在模块里手动运行「中国移动签到」测试");
+      } else {
+        // 抓到的与本地相同也报一声，确认抓取确实触发了（60 秒内只报一次）
+        const lastTs = parseInt($persistentStore.read(KEY_TS) || "0", 10);
+        $persistentStore.write(String(Date.now()), KEY_TS);
+        if (Date.now() - lastTs > 60000) {
+          notify("凭证已确认", "抓到的凭证与本地相同，无需更新");
+        }
       }
     }
   } catch (e) { /* 不是目标请求体，忽略 */ }
