@@ -1,0 +1,11 @@
+#!name=自动加入 TestFlight
+#!desc=面板填 TF 加入 ID（join/ 后面那串，多个用英文逗号隔开），每分钟轮询，有名额自动加入。先开抓取脚本打开一次 TestFlight 抓会话，再关抓取、开定时脚本。会话只存手机本地。
+#!arguments=TF_ID:VCIvwk2g,清空数据:0
+#!arguments-desc=TF_ID 填 testflight.apple.com/join/ 后面的字符串，多个用英文逗号隔开。清空数据填 1 并手动运行一次定时脚本可删除本地会话信息，之后改回 0。
+
+[Script]
+TF信息获取 = type=http-request, pattern=^https:\/\/testflight\.apple\.com\/v3\/accounts\/.*\/apps$, requires-body=false, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/tf-capture.js, timeout=10
+TF自动加入 = type=cron, cronexp="*/1 * * * *", script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/tf-join.js, argument=ids={{{TF_ID}}}&clear={{{清空数据}}}, timeout=60
+
+[MITM]
+hostname = %APPEND% testflight.apple.com
