@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v2（Clash 模块脚本）
+// 中国移动 App 每日签到 v2.1（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -17,6 +17,7 @@ const KEY_CRED = "cmcc_cred_v1";
 const KEY_TS = "cmcc_ts_v1";
 const KEY_COC3 = "cmcc_coc3_v1";
 const KEY_SEED_STATE = "cmcc_seed_state_v1";
+const KEY_JWT = "cmcc_jwt_v1";
 const NAME = "中国移动签到";
 const BASE = "https://wx.10086.cn";
 const ACT_URL = BASE + "/qwhdhub/qwhdmark/1021122301?channelId=P00000109876";
@@ -43,6 +44,7 @@ function clearAll() {
   $persistentStore.write(null, KEY_TS);
   $persistentStore.write(null, KEY_COC3);
   $persistentStore.write(null, KEY_SEED_STATE);
+  $persistentStore.write(null, KEY_JWT);
 }
 
 function todayStr() {
@@ -96,7 +98,7 @@ async function runCheckin(cred) {
     carrierOperator: cred.carrierOperator || "002",
     appVersionCode: cred.appVersionCode || "12.5.2",
     took: 120 + Math.floor(Math.random() * 780),
-    jwtToken: null,
+    jwtToken: $persistentStore.read(KEY_JWT) || null,
     token: cred.token
   };
   const login = await http({
@@ -114,9 +116,11 @@ async function runCheckin(cred) {
   let loginJson;
   try { loginJson = JSON.parse(login.data); } catch (e) { return fail("登录响应不是 JSON"); }
   if (loginJson.code !== "SUCCESS" || !loginJson.data || !loginJson.data.url) {
-    return fail("登录失败：" + (loginJson.code || "") + " " + (loginJson.msg || "") +
-      "（凭证可能已过期，进 App 签到页重新抓取）");
+    const cleanMsg = String(loginJson.msg || "").replace(/错误码:\[[^\]]*\]/, "").trim();
+    return fail("登录失败：" + (loginJson.code || "") + " " + cleanMsg +
+      "（进 App 签到页重新抓取凭证）");
   }
+  if (loginJson.data.jwt) $persistentStore.write(loginJson.data.jwt, KEY_JWT);
   const actUrl = loginJson.data.url;
   if (actUrl.indexOf(BASE + "/") !== 0) return fail("活动页地址域名异常，已中止");
 
@@ -435,7 +439,18 @@ if (typeof $request !== "undefined" && $request && $request.url) {
 } else {
   // ---- 定时签到模式 ----
   const args = parseArgument();
-  if (args.clear === "1") {
+  if (args.mode === "keepalive") {
+    const rawK = $persistentStore.read(KEY_CRED);
+    let credK = null;
+    try { credK = JSON.parse(rawK || "null"); } catch (e) { credK = null; }
+    if (!credK || !credK.token) { $done(); }
+    else {
+      runCheckin(credK).then(function (r) {
+        if (!r.session) notify("保活失败", r.lines.join("\n"));
+        $done();
+      }).catch(function () { $done(); });
+    }
+  } else if (args.clear === "1") {
     clearAll();
     notify("已清空", "凭证和时间戳已删除，之后可安全删除模块");
     $done();
