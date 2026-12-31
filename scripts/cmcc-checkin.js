@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v2.3（Clash 模块脚本）
+// 中国移动 App 每日签到 v2.4（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -436,7 +436,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
   } else {
   try {
     const payload = JSON.parse($request.body || "{}");
-    if (payload.token) {
+    if (payload.token || payload.jwtToken) {
       const cred = {
         token: payload.token,
         provinceCode: payload.provinceCode || "",
@@ -462,7 +462,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
         const lastTs = parseInt($persistentStore.read(KEY_TS) || "0", 10);
         $persistentStore.write(String(Date.now()), KEY_TS);
         if (capJwt) $persistentStore.write(capJwt, KEY_JWT);
-        if (Date.now() - lastTs > 60000) {
+        if (Date.now() - lastTs > 10000) {
           notify("凭证已确认", "抓到的凭证与本地相同" +
             (capJwt ? "，jwt 已更新" : "（无 jwt）") + " 字段：" + fieldNames);
         }
