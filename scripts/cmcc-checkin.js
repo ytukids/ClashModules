@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v2.4（Clash 模块脚本）
+// 中国移动 App 每日签到 v3（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -9,7 +9,8 @@
 //   任务+领阳光值，凭证从 client.app.coc.10086.cn 请求 Cookie 抓取）。
 // 出站域名：wx.10086.cn、dev.coc.10086.cn。解密域名：wx.10086.cn、
 //   client.app.coc.10086.cn（仅匹配 cache_server 请求抓 Cookie）。
-// 存储键：cmcc_cred_v1、cmcc_ts_v1、cmcc_coc3_v1、cmcc_seed_state_v1、cmcc_jwt_v1。
+// 存储键：cmcc_cred_v1、cmcc_ts_v1、cmcc_coc3_v1、cmcc_seed_state_v1、cmcc_jwt_v1、
+//   cmcc_template_v1（一键登录模板，含手机号）、cmcc_mint_v1、cmcc_probe_v1。
 // 清理：面板「清空数据」填 1 手动运行定时脚本即全清；凭证超过 35 天
 //   定时脚本自动清空并通知重新抓取。删模块前先跑一次清空，不留孤儿键。
 
@@ -18,6 +19,9 @@ const KEY_TS = "cmcc_ts_v1";
 const KEY_COC3 = "cmcc_coc3_v1";
 const KEY_SEED_STATE = "cmcc_seed_state_v1";
 const KEY_JWT = "cmcc_jwt_v1";
+const KEY_TEMPLATE = "cmcc_template_v1";
+const KEY_MINT = "cmcc_mint_v1";
+const KEY_PROBE = "cmcc_probe_v1";
 const NAME = "中国移动签到";
 const BASE = "https://wx.10086.cn";
 const ACT_URL = BASE + "/qwhdhub/qwhdmark/1021122301?channelId=P00000109876";
@@ -45,6 +49,9 @@ function clearAll() {
   $persistentStore.write(null, KEY_COC3);
   $persistentStore.write(null, KEY_SEED_STATE);
   $persistentStore.write(null, KEY_JWT);
+  $persistentStore.write(null, KEY_TEMPLATE);
+  $persistentStore.write(null, KEY_MINT);
+  $persistentStore.write(null, KEY_PROBE);
 }
 
 function todayStr() {
@@ -77,6 +84,281 @@ function apiHeaders(referer, cookie) {
   };
 }
 
+// ---- 纯 JS MD5 / AES-128-CBC / Base64 / UTF-8（autoLogin 现签用，无外部依赖）----
+function utf8Bytes(str) {
+  const out = [];
+  for (let i = 0; i < str.length; i++) {
+    let c = str.charCodeAt(i);
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+    else if (c >= 0xd800 && c < 0xdc00 && i + 1 < str.length) {
+      const c2 = str.charCodeAt(++i);
+      c = 0x10000 + ((c & 0x3ff) << 10) + (c2 & 0x3ff);
+      out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 0x3f), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    } else out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+  }
+  return out;
+}
+function utf8String(bytes) {
+  let out = "", i = 0;
+  while (i < bytes.length) {
+    const b = bytes[i++];
+    if (b < 0x80) out += String.fromCharCode(b);
+    else if (b < 0xe0) out += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i++] & 0x3f));
+    else if (b < 0xf0) out += String.fromCharCode(((b & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f));
+    else {
+      const cp = ((b & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f);
+      out += String.fromCharCode(0xd800 + ((cp - 0x10000) >> 10), 0xdc00 + ((cp - 0x10000) & 0x3ff));
+    }
+  }
+  return out;
+}
+const B64C = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function b64Encode(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i], b = i + 1 < bytes.length ? bytes[i + 1] : 0, c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    out += B64C[a >> 2] + B64C[((a & 3) << 4) | (b >> 4)] +
+      (i + 1 < bytes.length ? B64C[((b & 15) << 2) | (c >> 6)] : "=") +
+      (i + 2 < bytes.length ? B64C[c & 63] : "=");
+  }
+  return out;
+}
+function b64Decode(str) {
+  const clean = String(str).replace(/[^A-Za-z0-9+/=]/g, "");
+  const out = [];
+  for (let i = 0; i < clean.length; i += 4) {
+    const a = B64C.indexOf(clean[i]), b = B64C.indexOf(clean[i + 1]);
+    const c = clean[i + 2] === "=" ? -1 : B64C.indexOf(clean[i + 2]);
+    const d = clean[i + 3] === "=" ? -1 : B64C.indexOf(clean[i + 3]);
+    out.push((a << 2) | (b >> 4));
+    if (c >= 0) out.push(((b & 15) << 4) | (c >> 2));
+    if (d >= 0) out.push(((c & 3) << 6) | d);
+  }
+  return out;
+}
+function md5hex(str) {
+  const S = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+             5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+             4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+             6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+  const K = [];
+  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296);
+  const bytes = utf8Bytes(str);
+  const bitLen = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  for (let i = 0; i < 8; i++) bytes.push(Math.floor(bitLen / Math.pow(2, 8 * i)) % 256);
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const rotl = (x, n) => (x << n) | (x >>> (32 - n));
+  for (let off = 0; off < bytes.length; off += 64) {
+    const M = [];
+    for (let i = 0; i < 16; i++)
+      M[i] = bytes[off + i * 4] | (bytes[off + i * 4 + 1] << 8) |
+             (bytes[off + i * 4 + 2] << 16) | (bytes[off + i * 4 + 3] << 24);
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      F = (F + A + K[i] + M[g]) | 0;
+      A = D; D = C; C = B;
+      B = (B + rotl(F, S[i])) | 0;
+    }
+    a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+  }
+  return [a0, b0, c0, d0].map(function (x) {
+    let s = "";
+    for (let i = 0; i < 4; i++) s += ("0" + ((x >>> (8 * i)) & 0xff).toString(16)).slice(-2);
+    return s;
+  }).join("");
+}
+const AES_SBOX = [], AES_INV = [];
+(function () {
+  const p = [], q = [];
+  let x = 1, y = 1;
+  do {
+    x = x ^ ((x << 1) & 0xff) ^ (x & 0x80 ? 0x1b : 0);
+    y ^= (y << 1) & 0xff; y ^= (y << 2) & 0xff; y ^= (y << 4) & 0xff;
+    y &= 0xff; if (y & 0x80) y ^= 0x09; y &= 0xff;
+    const s = y ^ ((y << 1) | (y >> 7)) ^ ((y << 2) | (y >> 6)) ^
+              ((y << 3) | (y >> 5)) ^ ((y << 4) | (y >> 4)) ^ 0x63;
+    AES_SBOX[x] = s & 0xff; AES_INV[s & 0xff] = x;
+  } while (x !== 1);
+  AES_SBOX[0] = 0x63; AES_INV[0x63] = 0;
+})();
+function aesExpandKey(key) {
+  const w = key.slice();
+  const rcon = [1,2,4,8,16,32,64,128,27,54];
+  for (let i = 4; i < 44; i++) {
+    let t = w.slice((i - 1) * 4, i * 4);
+    if (i % 4 === 0) {
+      t = [AES_SBOX[t[1]] ^ rcon[i / 4 - 1], AES_SBOX[t[2]], AES_SBOX[t[3]], AES_SBOX[t[0]]];
+    }
+    for (let j = 0; j < 4; j++) w.push(w[(i - 4) * 4 + j] ^ t[j]);
+  }
+  return w;
+}
+function aesBlock(block, w, decrypt) {
+  const s = block.slice();
+  const addRound = function (r) {
+    for (let i = 0; i < 16; i++) s[i] ^= w[r * 16 + i];
+  };
+  const sub = function (box) { for (let i = 0; i < 16; i++) s[i] = box[s[i]]; };
+  const shift = function (inv) {
+    const t = s.slice();
+    for (let r = 0; r < 4; r++)
+      for (let c = 0; c < 4; c++)
+        s[c * 4 + r] = t[((c + (inv ? 4 - r : r)) % 4) * 4 + r];
+  };
+  const xtime = function (a) { return ((a << 1) ^ (a & 0x80 ? 0x1b : 0)) & 0xff; };
+  const mul = function (a, b) {
+    let r = 0;
+    while (b) { if (b & 1) r ^= a; a = xtime(a); b >>= 1; }
+    return r;
+  };
+  const mix = function (inv) {
+    for (let c = 0; c < 4; c++) {
+      const a = s.slice(c * 4, c * 4 + 4);
+      if (!inv) {
+        s[c*4]   = mul(a[0],2) ^ mul(a[1],3) ^ a[2] ^ a[3];
+        s[c*4+1] = a[0] ^ mul(a[1],2) ^ mul(a[2],3) ^ a[3];
+        s[c*4+2] = a[0] ^ a[1] ^ mul(a[2],2) ^ mul(a[3],3);
+        s[c*4+3] = mul(a[0],3) ^ a[1] ^ a[2] ^ mul(a[3],2);
+      } else {
+        s[c*4]   = mul(a[0],14) ^ mul(a[1],11) ^ mul(a[2],13) ^ mul(a[3],9);
+        s[c*4+1] = mul(a[0],9) ^ mul(a[1],14) ^ mul(a[2],11) ^ mul(a[3],13);
+        s[c*4+2] = mul(a[0],13) ^ mul(a[1],9) ^ mul(a[2],14) ^ mul(a[3],11);
+        s[c*4+3] = mul(a[0],11) ^ mul(a[1],13) ^ mul(a[2],9) ^ mul(a[3],14);
+      }
+    }
+  };
+  if (!decrypt) {
+    addRound(0);
+    for (let r = 1; r < 10; r++) { sub(AES_SBOX); shift(false); mix(false); addRound(r); }
+    sub(AES_SBOX); shift(false); addRound(10);
+  } else {
+    addRound(10);
+    for (let r = 9; r >= 1; r--) { shift(true); sub(AES_INV); addRound(r); mix(true); }
+    shift(true); sub(AES_INV); addRound(0);
+  }
+  return s;
+}
+function aesCbcEncrypt(keyStr, ivStr, plainStr) {
+  const key = utf8Bytes(keyStr), iv = utf8Bytes(ivStr);
+  const data = utf8Bytes(plainStr);
+  const pad = 16 - (data.length % 16);
+  for (let i = 0; i < pad; i++) data.push(pad);
+  const w = aesExpandKey(key);
+  const out = [];
+  let prev = iv;
+  for (let off = 0; off < data.length; off += 16) {
+    const block = data.slice(off, off + 16).map(function (b, i) { return b ^ prev[i]; });
+    prev = aesBlock(block, w, false);
+    out.push.apply(out, prev);
+  }
+  return b64Encode(out);
+}
+function aesCbcDecrypt(keyStr, ivStr, b64) {
+  const key = utf8Bytes(keyStr), iv = utf8Bytes(ivStr);
+  const data = b64Decode(b64);
+  if (!data.length || data.length % 16) return null;
+  const w = aesExpandKey(key);
+  const out = [];
+  let prev = iv;
+  for (let off = 0; off < data.length; off += 16) {
+    const block = data.slice(off, off + 16);
+    const dec = aesBlock(block, w, true);
+    out.push.apply(out, dec.map(function (b, i) { return b ^ prev[i]; }));
+    prev = block;
+  }
+  const pad = out[out.length - 1];
+  if (pad < 1 || pad > 16) return null;
+  return utf8String(out.slice(0, out.length - pad));
+}
+
+// ---- autoLogin 现签新会话（参考 cmcc_session.py 实测结论）----
+// app_token 闲置即被回收；autoLogin 不校验来者 JSESSIONID，靠模板里的
+// xk + cellNum 识别用户。现签即一次一键登录：缓存 8 小时、两次现签至少
+// 间隔 10 分钟、命中风控码按码静默，绝不连打。
+const AUTOLOGIN_URL = "https://client.app.coc.10086.cn/biz-orange/LN/uamonekeylogin/autoLogin";
+const MINT_SILENCE = { "233031": 600, "214100": 7200, "214103": 86400, "213245": 7200 };
+async function mintCookie() {
+  const now = Date.now();
+  let st = {};
+  try { st = JSON.parse($persistentStore.read(KEY_MINT) || "{}"); } catch (e) { st = {}; }
+  if (st.cookie && st.cookieTs && now - st.cookieTs < 8 * 3600 * 1000)
+    return { cookie: st.cookie, cached: true };
+  if (st.blockedUntil && st.blockedUntil > now)
+    return { error: "风控静默中（" + (st.code || "") + "），" +
+      Math.ceil((st.blockedUntil - now) / 60000) + " 分钟后再试" };
+  if (st.ts && now - st.ts < 600 * 1000)
+    return { error: "现签冷却中，" + Math.ceil((600000 - (now - st.ts)) / 60000) + " 分钟后再试" };
+  const plain = $persistentStore.read(KEY_TEMPLATE);
+  if (!plain) return { error: "未抓到一键登录模板（冷启动中国移动 App 一次）" };
+  let tpl;
+  try { tpl = JSON.parse(plain); } catch (e) { return { error: "一键登录模板损坏" }; }
+  if (!tpl.xk) return { error: "一键登录模板缺 xk" };
+  const jsid = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (ch) {
+    const r = Math.floor(Math.random() * 16);
+    return (ch === "x" ? r : (r & 0x3) | 0x8).toString(16);
+  });
+  const tsMs = String(Date.now());
+  const nonce = String(10000000 + Math.floor(Math.random() * 90000000));
+  const path = "/biz-orange/LN/uamonekeylogin/autoLogin";
+  const xtoken = aesCbcEncrypt("bAIgvwAuA4tbDr9d", "9791027341711819",
+    tpl.xk + "_" + path + "_" + tsMs + "_" + nonce);
+  st.ts = now;
+  $persistentStore.write(JSON.stringify(st), KEY_MINT);
+  const r = await http({
+    method: "POST",
+    url: AUTOLOGIN_URL,
+    headers: {
+      "x-qen": "14",
+      "Accept": "*/*",
+      "xs": md5hex(AUTOLOGIN_URL + "_" + plain + "_Leadeon/SecurityOrganization"),
+      "x-sign": md5hex(xtoken + "_" + tsMs + "_" + nonce + "_" + jsid),
+      "x-nonce": nonce,
+      "x-token": xtoken,
+      "Accept-Encoding": "deflate",
+      "Content-Type": "application/Json",
+      "x-time": tsMs,
+      "User-Agent": "ChinaMobile/12.5.5 (iPhone; iOS 26.7.1; Scale/3.00)",
+      "Cookie": "JSESSIONID=" + jsid + "; UID=placeholder"
+    },
+    body: aesCbcEncrypt("tVkdaRWRY0ZkV1Vr", "VjFSQ1ZtVkQxRTlQ", plain),
+    timeout: 25
+  });
+  if (r.err) return { error: "现签请求失败：" + r.err };
+  let resp = null, text = String(r.data || "").trim();
+  for (let i = 0; i < 2 && !resp; i++) {
+    const dec = aesCbcDecrypt("RYV0hCV1lV25KYVJ", "VjFSQ1ZtVkQxRTlQ", text);
+    if (!dec) break;
+    if (dec.charAt(0) === "{") { try { resp = JSON.parse(dec); } catch (e) { resp = null; } }
+    text = dec;
+  }
+  if (!resp || String(resp.retCode) !== "000000") {
+    const code = resp ? String(resp.retCode || "") : "";
+    const desc = resp ? String(resp.retDesc || "") : "响应无法解密";
+    if (MINT_SILENCE[code]) {
+      st.blockedUntil = Date.now() + MINT_SILENCE[code] * 1000;
+      st.code = code;
+      $persistentStore.write(JSON.stringify(st), KEY_MINT);
+    }
+    return { error: "现签失败 " + code + " " + desc };
+  }
+  const setCookie = (r.resp.headers && (r.resp.headers["Set-Cookie"] || r.resp.headers["set-cookie"])) || "";
+  const cm = /JSESSIONID=[^;]+/.exec(setCookie);
+  if (!cm) return { error: "现签成功但未拿到会话 Cookie" };
+  st.cookie = cm[0];
+  st.cookieTs = Date.now();
+  delete st.blockedUntil; delete st.code;
+  $persistentStore.write(JSON.stringify(st), KEY_MINT);
+  return { cookie: st.cookie, cached: false };
+}
+
 async function runCheckin(cred) {
   const fail = function (msg) { return { lines: [msg], session: null }; };
   // 1. 登录中转页取 sid
@@ -97,7 +379,12 @@ async function runCheckin(cred) {
   const baseBody = {
     provinceCode: cred.provinceCode || "731",
     cityCode: cred.cityCode || "0731",
-    userCheckId: cred.userCheckId || "",
+    userCheckId: cred.userCheckId || (function () {
+      try {
+        const t = JSON.parse($persistentStore.read(KEY_TEMPLATE) || "{}");
+        return t.tel ? parseInt(t.tel, 10).toString(16) : "";
+      } catch (e) { return ""; }
+    })(),
     carrierOperator: cred.carrierOperator || "002",
     appVersionCode: cred.appVersionCode || "12.5.2",
     took: 120 + Math.floor(Math.random() * 780)
@@ -135,10 +422,27 @@ async function runCheckin(cred) {
     if (r2.err) return fail("登录请求失败：" + r2.err);
     loginJson = r2.json;
   }
+  let mintError = "";
+  if (!okLogin(loginJson)) {
+    const mint = await mintCookie();
+    if (mint.cookie) {
+      const r3 = await tryLogin(null, mint.cookie);
+      if (!r3.err && okLogin(r3.json)) loginJson = r3.json;
+      else if (mint.cached) {
+        // 缓存会话已被回收，清掉它，下次运行（冷却后）重新现签
+        try {
+          const st = JSON.parse($persistentStore.read(KEY_MINT) || "{}");
+          delete st.cookie; delete st.cookieTs;
+          $persistentStore.write(JSON.stringify(st), KEY_MINT);
+        } catch (e) {}
+        mintError = "缓存会话已失效，已清除";
+      } else mintError = "现签会话登录仍失败";
+    } else mintError = mint.error || "";
+  }
   if (!okLogin(loginJson)) {
     const cleanMsg = String(loginJson.msg || "").replace(/错误码:\[[^\]]*\]/, "").trim();
     return fail("登录失败：" + (loginJson.code || "") + " " + cleanMsg +
-      "（进 App 签到页重新抓取凭证）");
+      (mintError ? "（现签：" + mintError + "）" : "（进 App 签到页重新抓取凭证）"));
   }
   if (loginJson.data.jwt) $persistentStore.write(loginJson.data.jwt, KEY_JWT);
   const actUrl = loginJson.data.url;
@@ -422,7 +726,33 @@ async function runSeed(ticket) {
 
 if (typeof $request !== "undefined" && $request && $request.url) {
   // ---- 抓取模式 ----
-  if ($request.url.indexOf("client.app.coc.10086.cn") !== -1) {
+  if ($request.url.indexOf("/uamonekeylogin/autoLogin") !== -1) {
+    try {
+      const plain = aesCbcDecrypt("tVkdaRWRY0ZkV1Vr", "VjFSQ1ZtVkQxRTlQ", $request.body || "");
+      const tpl = plain ? JSON.parse(plain) : null;
+      if (tpl && tpl.xk && tpl.tel) {
+        if ($persistentStore.read(KEY_TEMPLATE) !== plain) {
+          $persistentStore.write(plain, KEY_TEMPLATE);
+          notify("一键登录模板已保存", "签到凭证过期时脚本可自动现签新会话，不用再手动抓");
+        }
+      }
+    } catch (e) { /* 解不开就忽略 */ }
+    $done({});
+  } else if ($request.url.indexOf("wx.10086.cn/qwhdhub/api/") !== -1) {
+    // 活动接口探针：只记路径（不记参数和值），每个新路径通知一次
+    const path = $request.url.split("?")[0].replace("https://wx.10086.cn", "");
+    if (path.indexOf("mark31") === -1 && path.indexOf("mark/task") === -1) {
+      let seen = [];
+      try { seen = JSON.parse($persistentStore.read(KEY_PROBE) || "[]"); } catch (e) { seen = []; }
+      if (seen.indexOf(path) === -1) {
+        seen.push(path);
+        while (seen.length > 50) seen.shift();
+        $persistentStore.write(JSON.stringify(seen), KEY_PROBE);
+        notify("活动接口探针", path);
+      }
+    }
+    $done({});
+  } else if ($request.url.indexOf("client.app.coc.10086.cn") !== -1) {
     const h = $request.headers || {};
     const cookie = h.Cookie || h.cookie || "";
     if (cookie.indexOf("Comment=SessionServer-unity") !== -1) {
@@ -478,9 +808,10 @@ if (typeof $request !== "undefined" && $request && $request.url) {
     const rawK = $persistentStore.read(KEY_CRED);
     let credK = null;
     try { credK = JSON.parse(rawK || "null"); } catch (e) { credK = null; }
-    if (!credK || !credK.token) { $done(); }
+    if ((!credK || !credK.token) && !$persistentStore.read(KEY_JWT) &&
+        !$persistentStore.read(KEY_TEMPLATE)) { $done(); }
     else {
-      runCheckin(credK).then(function (r) {
+      runCheckin(credK || {}).then(function (r) {
         if (!r.session) notify("保活失败", r.lines.join("\n"));
         $done();
       }).catch(function () { $done(); });
@@ -492,10 +823,10 @@ if (typeof $request !== "undefined" && $request && $request.url) {
   } else {
     const raw = $persistentStore.read(KEY_CRED);
     const ts = parseInt($persistentStore.read(KEY_TS) || "0", 10);
-    if (!raw) {
+    if (!raw && !$persistentStore.read(KEY_JWT) && !$persistentStore.read(KEY_TEMPLATE)) {
       notify("未配置凭证", "先开着模块进中国移动 App → 我的 → 签到领流量，看到「凭证已保存」即可");
       $done();
-    } else if (ts && Date.now() - ts > EXPIRE_MS) {
+    } else if (raw && ts && Date.now() - ts > EXPIRE_MS) {
       clearAll();
       notify("凭证已过期并自动清空", "进中国移动 App 签到页重新抓取一次");
       $done();
