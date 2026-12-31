@@ -8,6 +8,7 @@ $persistentStore.write(get('X-Session-Digest'), 'tf_session_digest');
 $persistentStore.write(get('X-Request-Id'), 'tf_request_id');
 $persistentStore.write(get('X-Apple-AMD-M'), 'tf_amd_m');
 $persistentStore.write(get('User-Agent'), 'tf_ua');
+$persistentStore.write(String(Date.now()), 'tf_ts');
 if ($persistentStore.read('tf_request_id')) {
   $notification.post('TF 信息获取成功', '请关闭本模块的抓取脚本开关', '然后开启定时抢名额脚本');
 } else {

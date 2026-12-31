@@ -5,7 +5,7 @@ String($argument || '').split('&').forEach(p => {
   const i = p.indexOf('=');
   if (i > 0) arg[p.slice(0, i)] = p.slice(i + 1);
 });
-const KEYS = ['tf_key','tf_session_id','tf_session_digest','tf_request_id','tf_amd_m','tf_ua','tf_done'];
+const KEYS = ['tf_key','tf_session_id','tf_session_digest','tf_request_id','tf_amd_m','tf_ua','tf_done','tf_ts'];
 if (arg.clear === '1') {
   KEYS.forEach(k => $persistentStore.write('', k));
   $notification.post('TF 数据已清空', '本地会话信息已删除', '记得把面板里的清空开关改回 0');
@@ -14,6 +14,12 @@ if (arg.clear === '1') {
   run();
 }
 async function run() {
+  const ts = Number($persistentStore.read('tf_ts') || 0);
+  if (ts && Date.now() - ts > 7 * 24 * 3600 * 1000) {
+    KEYS.forEach(k => $persistentStore.write('', k));
+    $notification.post('TF 会话已过期', '超过7天未抢到，本地数据已自动清空', '想继续抢请重新抓一次会话');
+    $done(); return;
+  }
   const key = $persistentStore.read('tf_key');
   if (!key) { console.log('未抓到 TF 会话信息，先开抓取脚本打开一次 TestFlight'); $done(); return; }
   const done = ($persistentStore.read('tf_done') || '').split(',').filter(Boolean);
