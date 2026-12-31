@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v3.5（Clash 模块脚本）
+// 中国移动 App 每日签到 v3.7（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -355,10 +355,20 @@ async function mintCookie() {
     }
     return { error: "现签失败 " + code + " " + desc };
   }
-  const setCookie = (r.resp.headers && (r.resp.headers["Set-Cookie"] || r.resp.headers["set-cookie"])) || "";
-  const cm = /JSESSIONID=[^;]+/.exec(setCookie);
-  if (!cm) return { error: "现签成功但未拿到会话 Cookie" };
-  st.cookie = cm[0];
+  let setCookie = (r.resp.headers && (r.resp.headers["Set-Cookie"] || r.resp.headers["set-cookie"])) || "";
+  if (Array.isArray(setCookie)) setCookie = setCookie.join(", ");
+  const pairs = [], seenName = {};
+  const attr = { expires:1, path:1, domain:1, "max-age":1, secure:1, httponly:1, samesite:1 };
+  let mm;
+  const re = /(?:^|,\s*)([A-Za-z0-9_-]+)=([^;,]+)/g;
+  while ((mm = re.exec(setCookie)) !== null) {
+    const name = mm[1];
+    if (attr[name.toLowerCase()] || seenName[name]) continue;
+    seenName[name] = 1;
+    pairs.push(name + "=" + mm[2].trim());
+  }
+  if (!seenName.JSESSIONID) return { error: "现签成功但未拿到会话 Cookie" };
+  st.cookie = pairs.join("; ");
   st.cookieTs = Date.now();
   delete st.blockedUntil; delete st.code;
   $persistentStore.write(JSON.stringify(st), KEY_MINT);
@@ -844,6 +854,11 @@ if (typeof $request !== "undefined" && $request && $request.url) {
         $done();
       }).catch(function () { $done(); });
     }
+  } else if (args.probe === "1") {
+    let seen = [];
+    try { seen = JSON.parse($persistentStore.read(KEY_PROBE) || "[]"); } catch (e) { seen = []; }
+    notify("活动探针清单", seen.length ? seen.join("\n") : "暂无，先进 App 各个活动页逛一圈");
+    $done();
   } else if (args.clear === "1") {
     clearAll();
     notify("已清空", "凭证和时间戳已删除，之后可安全删除模块");
