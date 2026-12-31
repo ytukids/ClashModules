@@ -1,16 +1,16 @@
 #!name=中国移动每日签到
-#!desc=v3：签到凭证过期时用一键登录模板自动现签新会话（冷启动 App 抓模板，含手机号只存本地）；进签到页抓签到凭证、进 App 首页抓豆苗凭证，均存本地不外发。每天 8:20 自动签到+回查+领累计奖励+AI豆兑话费券+豆苗任务，结果弹通知。解密 wx.10086.cn 与 client.app.coc.10086.cn（后者匹配 cache_server 抓豆苗 Cookie、autoLogin 抓一键登录模板）。签到凭证闲置数小时即回收，靠每小时保活登录维持；保活失败会通知，进签到页重抓即可。删模块前在面板把「清空数据」填 1 并手动运行一次定时脚本，不留孤儿数据。
+#!desc=v3.1：签到凭证过期时用一键登录模板自动现签新会话（冷启动 App 抓模板，含手机号只存本地）；进签到页抓签到凭证、进 App 首页抓豆苗凭证，均存本地不外发。每天 8:20 自动签到+回查+领累计奖励+AI豆兑话费券+豆苗任务，结果弹通知。解密 wx.10086.cn 与 client.app.coc.10086.cn（后者匹配 cache_server 抓豆苗 Cookie、autoLogin 抓一键登录模板）。签到凭证闲置数小时即回收，靠每小时保活登录维持；保活失败会通知，进签到页重抓即可。删模块前在面板把「清空数据」填 1 并手动运行一次定时脚本，不留孤儿数据。
 #!arguments=clear:0
 #!arguments-desc=清空数据：填 1 后手动运行「中国移动签到」脚本，删除本地全部凭证和状态；平时保持 0。
 
 [Script]
-中国移动抓凭证 = type=http-request, pattern=^https://wx\.10086\.cn/qwhdsso/appTokenLogin, requires-body=true, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/6898fedb0d077629e1ba6afcad029b484b9d5844/scripts/cmcc-checkin.js
-中国移动抓豆苗凭证 = type=http-request, pattern=^https://client\.app\.coc\.10086\.cn/.*cache_server/api/cache, requires-body=false, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/6898fedb0d077629e1ba6afcad029b484b9d5844/scripts/cmcc-checkin.js
-中国移动抓一键登录模板 = type=http-request, pattern=^https://client\.app\.coc\.10086\.cn/biz-orange/LN/uamonekeylogin/autoLogin, requires-body=true, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/6898fedb0d077629e1ba6afcad029b484b9d5844/scripts/cmcc-checkin.js
-中国移动活动探针 = type=http-request, pattern=^https://wx\.10086\.cn/qwhdhub/api/, requires-body=false, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/6898fedb0d077629e1ba6afcad029b484b9d5844/scripts/cmcc-checkin.js
-中国移动签到 = type=cron, cronexp="20 8 * * *", timeout=120, argument=clear={{{clear}}}, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/6898fedb0d077629e1ba6afcad029b484b9d5844/scripts/cmcc-checkin.js
+中国移动抓凭证 = type=http-request, pattern=^https://wx\.10086\.cn/qwhdsso/appTokenLogin, requires-body=true, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/df47eac8ecd54e1d7792f52231e090926bb9b070/scripts/cmcc-checkin.js
+中国移动抓豆苗凭证 = type=http-request, pattern=^https://client\.app\.coc\.10086\.cn/.*cache_server/api/cache, requires-body=false, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/df47eac8ecd54e1d7792f52231e090926bb9b070/scripts/cmcc-checkin.js
+中国移动抓一键登录模板 = type=http-request, pattern=^https://client\.app\.coc\.10086\.cn/biz-orange/, requires-body=true, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/df47eac8ecd54e1d7792f52231e090926bb9b070/scripts/cmcc-checkin.js
+中国移动活动探针 = type=http-request, pattern=^https://wx\.10086\.cn/qwhdhub/api/, requires-body=false, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/df47eac8ecd54e1d7792f52231e090926bb9b070/scripts/cmcc-checkin.js
+中国移动签到 = type=cron, cronexp="20 8 * * *", timeout=120, argument=clear={{{clear}}}, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/df47eac8ecd54e1d7792f52231e090926bb9b070/scripts/cmcc-checkin.js
 
-中国移动保活 = type=cron, cronexp="5 * * * *", timeout=60, argument=mode=keepalive, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/6898fedb0d077629e1ba6afcad029b484b9d5844/scripts/cmcc-checkin.js
+中国移动保活 = type=cron, cronexp="5 * * * *", timeout=60, argument=mode=keepalive, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/df47eac8ecd54e1d7792f52231e090926bb9b070/scripts/cmcc-checkin.js
 
 [MITM]
 hostname = %APPEND% wx.10086.cn, client.app.coc.10086.cn
