@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v3.2（Clash 模块脚本）
+// 中国移动 App 每日签到 v3.3（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -296,8 +296,13 @@ async function mintCookie() {
       Math.ceil((st.blockedUntil - now) / 60000) + " 分钟后再试" };
   if (st.ts && now - st.ts < 600 * 1000)
     return { error: "现签冷却中，" + Math.ceil((600000 - (now - st.ts)) / 60000) + " 分钟后再试" };
-  const plain = $persistentStore.read(KEY_TEMPLATE);
+  let plain = $persistentStore.read(KEY_TEMPLATE);
   if (!plain) return { error: "未抓到一键登录模板（冷启动中国移动 App 一次）" };
+  let tplMeta = {};
+  try {
+    const w = JSON.parse(plain);
+    if (w && w.plain) { tplMeta = w; plain = w.plain; }
+  } catch (e) {}
   let tpl;
   try { tpl = JSON.parse(plain); } catch (e) { return { error: "一键登录模板损坏" }; }
   if (!tpl.xk) return { error: "一键登录模板缺 xk" };
@@ -316,7 +321,7 @@ async function mintCookie() {
     method: "POST",
     url: AUTOLOGIN_URL,
     headers: {
-      "x-qen": "14",
+      "x-qen": tplMeta.qen || "14",
       "Accept": "*/*",
       "xs": md5hex(AUTOLOGIN_URL + "_" + plain + "_Leadeon/SecurityOrganization"),
       "x-sign": md5hex(xtoken + "_" + tsMs + "_" + nonce + "_" + jsid),
@@ -325,7 +330,7 @@ async function mintCookie() {
       "Accept-Encoding": "deflate",
       "Content-Type": "application/Json",
       "x-time": tsMs,
-      "User-Agent": "ChinaMobile/12.5.5 (iPhone; iOS 26.7.1; Scale/3.00)",
+      "User-Agent": tplMeta.ua || "ChinaMobile/12.5.5 (iPhone; iOS 26.7.1; Scale/3.00)",
       "Cookie": "JSESSIONID=" + jsid + "; UID=placeholder"
     },
     body: aesCbcEncrypt("tVkdaRWRY0ZkV1Vr", "VjFSQ1ZtVkQxRTlQ", plain),
@@ -381,7 +386,8 @@ async function runCheckin(cred) {
     cityCode: cred.cityCode || "0731",
     userCheckId: cred.userCheckId || (function () {
       try {
-        const t = JSON.parse($persistentStore.read(KEY_TEMPLATE) || "{}");
+        let t = JSON.parse($persistentStore.read(KEY_TEMPLATE) || "{}");
+        if (t && t.plain) t = JSON.parse(t.plain);
         return t.tel ? parseInt(t.tel, 10).toString(16) : "";
       } catch (e) { return ""; }
     })(),
@@ -730,10 +736,23 @@ if (typeof $request !== "undefined" && $request && $request.url) {
     try {
       const plain = aesCbcDecrypt("tVkdaRWRY0ZkV1Vr", "VjFSQ1ZtVkQxRTlQ", $request.body || "");
       const tpl = plain ? JSON.parse(plain) : null;
-      if (tpl && tpl.xk && tpl.tel && tpl.reqBody && tpl.reqBody.cellNum) {
-        if ($persistentStore.read(KEY_TEMPLATE) !== plain) {
-          $persistentStore.write(plain, KEY_TEMPLATE);
-          notify("一键登录模板已保存", "签到凭证过期时脚本可自动现签新会话，不用再手动抓");
+      const cellNum = tpl && tpl.reqBody ? String(tpl.reqBody.cellNum || "") : "";
+      if (tpl && tpl.xk && tpl.tel && cellNum.length > 50) {
+        const h = $request.headers || {};
+        const wrapped = JSON.stringify({
+          plain: plain,
+          src: $request.url.split("?")[0].replace("https://client.app.coc.10086.cn", ""),
+          qen: h["x-qen"] || h["X-Qen"] || "14",
+          ua: h["User-Agent"] || h["user-agent"] || ""
+        });
+        const oldRaw = $persistentStore.read(KEY_TEMPLATE);
+        let oldPlain = oldRaw;
+        try { const o = JSON.parse(oldRaw || ""); if (o && o.plain) oldPlain = o.plain; } catch (e) {}
+        if (oldPlain !== plain) {
+          $persistentStore.write(wrapped, KEY_TEMPLATE);
+          notify("一键登录模板已保存", "来源 " +
+            $request.url.split("?")[0].replace("https://client.app.coc.10086.cn", "") +
+            "，签到凭证过期时脚本可自动现签新会话");
         }
       }
     } catch (e) { /* 解不开就忽略 */ }
