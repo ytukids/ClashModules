@@ -854,7 +854,8 @@ if (typeof $request !== "undefined" && $request && $request.url) {
 } else {
   // ---- 定时签到模式 ----
   const args = parseArgument();
-  if (args.mode === "keepalive") {
+  if (args.mode === "keepalive" && args.keepalive !== "1") { $done(); }
+  else if (args.mode === "keepalive") {
     const rawK = $persistentStore.read(KEY_CRED);
     let credK = null;
     try { credK = JSON.parse(rawK || "null"); } catch (e) { credK = null; }
