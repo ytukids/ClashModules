@@ -1,16 +1,22 @@
-// 中国移动 App 每日签到 v1（Clash 模块脚本）
+// 中国移动 App 每日签到 v2（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
 //   再回查确认，并领取可领的累计/连签奖励，结果弹通知。
 // 出站域名只有 wx.10086.cn。凭证是登录会话票据，只存 Clash 本地脚本存储。
 // 接口链路依据社区抓包实现 mli84/cmcc-auto-checkin（2026-12-19 版）还原。
-// 存储键：cmcc_cred_v1（凭证 JSON）、cmcc_ts_v1（抓取时间戳）。
+// v2 新增：签到后顺带 AI 豆兑话费券（同会话）；AI豆苗养成（签到/浏览/分享
+//   任务+领阳光值，凭证从 client.app.coc.10086.cn 请求 Cookie 抓取）。
+// 出站域名：wx.10086.cn、dev.coc.10086.cn。解密域名：wx.10086.cn、
+//   client.app.coc.10086.cn（仅匹配 cache_server 请求抓 Cookie）。
+// 存储键：cmcc_cred_v1、cmcc_ts_v1、cmcc_coc3_v1、cmcc_seed_state_v1。
 // 清理：面板「清空数据」填 1 手动运行定时脚本即全清；凭证超过 35 天
 //   定时脚本自动清空并通知重新抓取。删模块前先跑一次清空，不留孤儿键。
 
 const KEY_CRED = "cmcc_cred_v1";
 const KEY_TS = "cmcc_ts_v1";
+const KEY_COC3 = "cmcc_coc3_v1";
+const KEY_SEED_STATE = "cmcc_seed_state_v1";
 const NAME = "中国移动签到";
 const BASE = "https://wx.10086.cn";
 const ACT_URL = BASE + "/qwhdhub/qwhdmark/1021122301?channelId=P00000109876";
@@ -35,6 +41,8 @@ function parseArgument() {
 function clearAll() {
   $persistentStore.write(null, KEY_CRED);
   $persistentStore.write(null, KEY_TS);
+  $persistentStore.write(null, KEY_COC3);
+  $persistentStore.write(null, KEY_SEED_STATE);
 }
 
 function todayStr() {
@@ -68,15 +76,16 @@ function apiHeaders(referer, cookie) {
 }
 
 async function runCheckin(cred) {
+  const fail = function (msg) { return { lines: [msg], session: null }; };
   // 1. 登录中转页取 sid
   const loginPage = await http({
     url: BASE + "/qwhdsso/login?dlwmh=true&actUrl=" + encodeURIComponent(ACT_URL),
     headers: { "User-Agent": UA, "Accept-Language": "zh-CN,zh-Hans;q=0.9" },
     timeout: 15
   });
-  if (loginPage.err) return "登录页请求失败：" + loginPage.err;
+  if (loginPage.err) return fail("登录页请求失败：" + loginPage.err);
   const m = /loginPath\s*=\s*'([^']+)'/.exec(loginPage.data);
-  if (!m) return "登录页未返回 sid，SSO 入口可能已变更";
+  if (!m) return fail("登录页未返回 sid，SSO 入口可能已变更");
   const loginUrl = BASE + "/qwhdsso" + m[1];
 
   // 2. appTokenLogin 换活动页地址
@@ -101,15 +110,15 @@ async function runCheckin(cred) {
     body: JSON.stringify(body),
     timeout: 15
   });
-  if (login.err) return "登录请求失败：" + login.err;
+  if (login.err) return fail("登录请求失败：" + login.err);
   let loginJson;
-  try { loginJson = JSON.parse(login.data); } catch (e) { return "登录响应不是 JSON"; }
+  try { loginJson = JSON.parse(login.data); } catch (e) { return fail("登录响应不是 JSON"); }
   if (loginJson.code !== "SUCCESS" || !loginJson.data || !loginJson.data.url) {
-    return "登录失败：" + (loginJson.code || "") + " " + (loginJson.msg || "") +
-      "（凭证可能已过期，进 App 签到页重新抓取）";
+    return fail("登录失败：" + (loginJson.code || "") + " " + (loginJson.msg || "") +
+      "（凭证可能已过期，进 App 签到页重新抓取）");
   }
   const actUrl = loginJson.data.url;
-  if (actUrl.indexOf(BASE + "/") !== 0) return "活动页地址域名异常，已中止";
+  if (actUrl.indexOf(BASE + "/") !== 0) return fail("活动页地址域名异常，已中止");
 
   // 3. 访问活动页拿会话 Cookie
   const act = await http({
@@ -117,10 +126,10 @@ async function runCheckin(cred) {
     headers: { "User-Agent": UA, "Accept-Language": "zh-CN,zh-Hans;q=0.9" },
     timeout: 15
   });
-  if (act.err) return "活动页请求失败：" + act.err;
+  if (act.err) return fail("活动页请求失败：" + act.err);
   const setCookie = (act.resp.headers && (act.resp.headers["Set-Cookie"] || act.resp.headers["set-cookie"])) || "";
   const cm = /([A-Z_]*SESSION_TOKEN=[^;]+)/.exec(setCookie);
-  if (!cm) return "未取得活动会话令牌，会话兑换失败";
+  if (!cm) return fail("未取得活动会话令牌，会话兑换失败");
   const cookie = cm[1];
 
   // 4. 查签到状态
@@ -141,7 +150,7 @@ async function runCheckin(cred) {
 
   const today = todayStr();
   let status = await markStatus();
-  if (!status) return "查询签到状态失败";
+  if (!status) return fail("查询签到状态失败");
   const acc = (status.userinfo && status.userinfo.accumulateTimes) || "?";
   const signedToday = (status.markstatus || []).some(function (d) {
     return d.date === today && d.status === "1";
@@ -158,9 +167,9 @@ async function runCheckin(cred) {
       body: JSON.stringify({ date: today }),
       timeout: 15
     });
-    if (mark.err) return "签到请求失败：" + mark.err;
+    if (mark.err) return fail("签到请求失败：" + mark.err);
     let mj;
-    try { mj = JSON.parse(mark.data); } catch (e) { return "签到响应不是 JSON"; }
+    try { mj = JSON.parse(mark.data); } catch (e) { return fail("签到响应不是 JSON"); }
     if (mj.code === "SUCCESS" || mj.status === "HAVE_MARKED" ||
         (mj.msg && mj.msg.indexOf("已签") !== -1)) {
       // 回查确认，不只看签到接口的成功响应
@@ -178,7 +187,7 @@ async function runCheckin(cred) {
         lines.push("今日奖品：" + prize.name + (prize.prizeValue ? " " + prize.prizeValue + unit : ""));
       }
     } else {
-      return "签到失败：" + (mj.code || "") + " / " + (mj.status || "") + " / " + (mj.msg || "");
+      return fail("签到失败：" + (mj.code || "") + " / " + (mj.status || "") + " / " + (mj.msg || ""));
     }
   }
 
@@ -209,11 +218,198 @@ async function runCheckin(cred) {
       }
     }
   }
-  return lines.join("\n");
+  return { lines: lines, session: { actUrl: actUrl, cookie: cookie } };
+}
+
+
+// ---- AI 豆兑话费券（与签到同会话）----
+async function runGold(session) {
+  const API = BASE + "/qwhdhub/api/mark/task";
+  const TIERS = ["5元话费券", "2元话费券", "1.5元话费券", "1元话费券"];
+  async function post(path, payload) {
+    const r = await http({ method: "POST", url: API + path,
+      headers: apiHeaders(session.actUrl, session.cookie),
+      body: JSON.stringify(payload), timeout: 15 });
+    if (r.err) return null;
+    try { return JSON.parse(r.data); } catch (e) { return null; }
+  }
+  async function fetchState() {
+    const resp = await post("/getExchangeList", { channel: "app" });
+    if (!resp || !resp.data) return null;
+    return { balance: parseFloat(resp.data.currentFee || 0),
+             prizes: Array.isArray(resp.data.prizes) ? resp.data.prizes : [] };
+  }
+  let state = await fetchState();
+  if (!state) return ["AI豆兑换：查询余额失败"];
+  const lines = ["AI豆余额 " + state.balance];
+  for (let round = 0; round < 8; round++) {
+    state = await fetchState();
+    if (!state) break;
+    let target = null;
+    for (let i = 0; i < TIERS.length && !target; i++) {
+      const p = state.prizes.filter(function (x) { return x.name === TIERS[i]; })[0];
+      if (p && p.status === "WITHOUT" && parseFloat(p.stock || 0) > 100 &&
+          parseFloat(p.cost || 0) <= state.balance) target = p;
+    }
+    if (!target) break;
+    const stock = await post("/checkStock", { prizeId: target.id });
+    const left = stock && stock.data ? stock.data.stock : null;
+    if (typeof left !== "number" || left <= 100) {
+      lines.push("AI豆兑换：" + target.name + " 库存不足，跳过");
+      break;
+    }
+    const resp = await post("/exchange", { prizeId: target.id });
+    if (resp && resp.code === "SUCCESS") {
+      lines.push("AI豆兑换：" + target.name + " 成功（" + target.cost + " 豆），去 App 我的奖品核销");
+    } else {
+      const err = resp ? resp.data : "?";
+      const reason = err === 1 ? "内部员工不在兑换范围"
+        : (err === 2 || err === 3) ? "今日已抢光" : "错误码 " + err;
+      lines.push("AI豆兑换：" + target.name + " 失败：" + reason);
+      break;
+    }
+  }
+  if (lines.length === 1) lines.push("AI豆兑换：本次无可兑档位（豆不足/已兑过/已抢光）");
+  return lines;
+}
+
+// ---- AI豆苗养成记 ----
+const SEED_BASE = "https://dev.coc.10086.cn/coc3/coc3-market-activity";
+const SEED_PAGE = "https://dev.coc.10086.cn/coc3/canvas/rightsmarket-h5-canvas/online/2026dmycj?pageRecorded=true";
+const SEED_CHANNEL = "P00000011939";
+
+async function runSeed(ticket) {
+  const headers = {
+    "User-Agent": UA,
+    "Accept": "application/json, text/plain, */*",
+    "Content-Type": "application/json;charset=utf-8",
+    "Origin": "https://dev.coc.10086.cn",
+    "Referer": SEED_PAGE,
+    "Accept-Language": "zh-CN,zh-Hans;q=0.9"
+  };
+  const login = await http({ method: "POST",
+    url: "https://dev.coc.10086.cn/coc3/gr/login/ssoRights/userLoginV2",
+    headers: headers, timeout: 15,
+    body: JSON.stringify({ ticket: ticket, ticketType: 11, businessType: "RIGHTS_MARKET",
+      wxoaType: "", m1: "", m2: "", s1: "", s2: "", from: "", jsid: ticket }) });
+  if (login.err) return ["豆苗：登录请求失败 " + login.err];
+  let token = null;
+  try { token = (JSON.parse(login.data).data || {}).token; } catch (e) { /* 下方报错 */ }
+  if (!token) return ["豆苗：凭证失效，进中国移动 App 首页刷新后重新抓取"];
+  headers.phone = token;
+
+  async function post(path, payload) {
+    const r = await http({ method: "POST", url: SEED_BASE + path,
+      headers: headers, body: JSON.stringify(payload), timeout: 15 });
+    if (r.err) return { resultCode: "NET", msg: String(r.err) };
+    try { return JSON.parse(r.data); }
+    catch (e) { return { resultCode: "PARSE", msg: "响应非 JSON" }; }
+  }
+  const lines = [];
+  const today = todayStr();
+  let state = {};
+  try { state = JSON.parse($persistentStore.read(KEY_SEED_STATE) || "{}"); } catch (e) { state = {}; }
+
+  // 每日签到
+  const info = await post("/cmpp-manage/task/getTaskSignInfo",
+    { taskId: 3115, needQyCredits: 1, needLimit: 0 });
+  if (info.resultCode !== 0) {
+    lines.push("豆苗签到：信息获取失败 " + info.resultCode + " " + (info.msg || ""));
+  } else {
+    const count = parseInt((info.data || {}).accumulateCount || 0, 10);
+    if (state.lastDate === today) {
+      lines.push("豆苗签到：今日已签（本地记录）");
+    } else if (state.lastCount != null && count > state.lastCount) {
+      state = { lastDate: today, lastCount: count };
+      lines.push("豆苗签到：今日已签（天数已增加）");
+    } else if (state.lastCount == null && count > 0) {
+      state = { lastDate: today, lastCount: count };
+      lines.push("豆苗签到：已有签到记录，今日不重复签");
+    } else {
+      const resp = await post("/cmpp-manage/task/accumulateSign",
+        { taskId: 3115, channelCode: SEED_CHANNEL, needLimit: 0,
+          wtAc: "P00000008211_",
+          wtAcId: "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
+            const r = Math.random() * 16 | 0;
+            return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16);
+          }) });
+      const awards = resp.data;
+      if (resp.resultCode === 0 && Array.isArray(awards) && awards.length) {
+        state = { lastDate: today, lastCount: count + 1 };
+        lines.push("豆苗签到：成功 " + awards.map(function (a) {
+          return a.awardName || "奖励"; }).join("、"));
+      } else if (resp.resultCode === 500 || resp.resultCode === 502 ||
+                 String(resp.msg || "").indexOf("已签") !== -1) {
+        state = { lastDate: today, lastCount: count };
+        lines.push("豆苗签到：今日已签");
+      } else {
+        lines.push("豆苗签到：失败 " + resp.resultCode + " " + (resp.msg || ""));
+      }
+    }
+    $persistentStore.write(JSON.stringify(state), KEY_SEED_STATE);
+  }
+
+  // 浏览/分享任务（订购、邀请类跳过）
+  const taskResp = await post("/cmpp-manage/task/getGrowthTaskList", { taskListId: 55 });
+  if (taskResp.resultCode !== 0) {
+    lines.push("豆苗任务：清单获取失败 " + taskResp.resultCode);
+  } else {
+    const todo = (taskResp.data || []).filter(function (t) { return t.isFinish === 0; });
+    let done = 0;
+    for (let i = 0; i < todo.length; i++) {
+      const t = todo[i];
+      const title = t.taskMainTitle || ("任务" + t.taskId);
+      if (t.taskType === 3 || t.taskType === 6) continue;
+      if ([1, 2, 4, 5].indexOf(t.taskType) === -1) continue;
+      const km = /\/online\/([^/?#]+)/.exec(String(t.unfinishRedirectUrl || ""));
+      if (t.taskType !== 2 && !km) continue;
+      const resp = t.taskType === 2
+        ? await post("/cmpp-manage/task/share",
+            { channelCode: SEED_CHANNEL, visitUrl: "2026dmycj", taskId: t.taskId })
+        : await post("/cmpp-manage/task/visit",
+            { channelCode: SEED_CHANNEL, visitUrl: km[1], taskId: t.taskId });
+      if (resp.resultCode === 0) { done++; }
+      else lines.push("豆苗任务「" + title + "」：" + (resp.msg || resp.resultCode));
+    }
+    lines.push("豆苗任务：完成 " + done + " 个");
+  }
+
+  // 领阳光值
+  const home = await post("/api/activity/slgCredits/getSlgCreditsHomePage",
+    { activityId: 17692 });
+  if (home.resultCode === 0) {
+    const records = (home.data || {}).unreceivedCreditsVOList || [];
+    let got = 0;
+    for (let i = 0; i < records.length; i++) {
+      const resp = await post("/api/activity/slgCredits/getGrowthBubble",
+        { activityId: 17692, creditsRecordId: records[i].recordId,
+          referer: "2026dmycj", channelNo: SEED_CHANNEL });
+      if (resp.resultCode === 0) got += parseInt(records[i].showNum || 0, 10);
+    }
+    if (records.length) lines.push("豆苗阳光值：领取 +" + got);
+  }
+  const growth = await post("/api/activity/slgCredits/queryGrowthValue",
+    { activityId: 17692 });
+  if (growth.resultCode === 0 && growth.data) {
+    lines.push("豆苗阳光值余额：" + growth.data.growthValue);
+  }
+  return lines;
 }
 
 if (typeof $request !== "undefined" && $request && $request.url) {
   // ---- 抓取模式 ----
+  if ($request.url.indexOf("client.app.coc.10086.cn") !== -1) {
+    const h = $request.headers || {};
+    const cookie = h.Cookie || h.cookie || "";
+    if (cookie.indexOf("Comment=SessionServer-unity") !== -1) {
+      const oldCoc3 = $persistentStore.read(KEY_COC3);
+      if (oldCoc3 !== cookie) {
+        $persistentStore.write(cookie, KEY_COC3);
+        notify("豆苗凭证已保存", "之后每天 8:20 签到时顺带跑豆苗任务");
+      }
+    }
+    $done({});
+  } else {
   try {
     const payload = JSON.parse($request.body || "{}");
     if (payload.token) {
@@ -235,6 +431,7 @@ if (typeof $request !== "undefined" && $request && $request.url) {
     }
   } catch (e) { /* 不是目标请求体，忽略 */ }
   $done({});
+  }
 } else {
   // ---- 定时签到模式 ----
   const args = parseArgument();
@@ -259,8 +456,23 @@ if (typeof $request !== "undefined" && $request && $request.url) {
         notify("凭证损坏", "面板「清空数据」填 1 清掉后，进 App 签到页重新抓取");
         $done();
       } else {
-        runCheckin(cred).then(function (result) {
-          notify("", result);
+        (async function () {
+          const result = await runCheckin(cred);
+          const lines = result.lines.slice();
+          if (result.session) {
+            try { lines.push.apply(lines, await runGold(result.session)); }
+            catch (e) { lines.push("AI豆兑换：运行异常 " + (e && e.message || e)); }
+          }
+          const coc3 = $persistentStore.read(KEY_COC3);
+          if (coc3) {
+            try { lines.push.apply(lines, await runSeed(coc3)); }
+            catch (e) { lines.push("豆苗：运行异常 " + (e && e.message || e)); }
+          } else {
+            lines.push("豆苗：未抓到凭证，进中国移动 App 首页刷新一次");
+          }
+          return lines.join("\n");
+        })().then(function (text) {
+          notify("", text);
           $done();
         }).catch(function (e) {
           notify("运行异常", String(e && e.message || e));
