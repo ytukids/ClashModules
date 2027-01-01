@@ -20,7 +20,6 @@ const CONTROLLER = (args.controller || "http://127.0.0.1:9090").replace(/\/+$/, 
 const SECRET = args.secret || "";
 const LEARN_DAYS = Math.max(0, Number(args.learnDays || 5));
 const THRESHOLD = Math.max(1, Number(args.threshold || 4));
-const CLEAR_HISTORY = args.clearHistory === "1" || args.clearHistory === "true";
 const WHITELIST = (args.whitelist || "")
   .split(/[;；\s]+/)
   .map(function (s) { return s.trim().toLowerCase(); })
@@ -56,7 +55,7 @@ function freshState(now) {
     known: {},        // 主域名 -> 首次见到时间
     alerted: {},      // 主域名/IP -> 上次提醒时间
     sightings: {},    // 目标 -> 最近出现时间数组（心跳检测）
-    history: [],      // 最近提醒记录，面板可翻看，7 天自动过期
+    restarts: [],     // 进程断档记录 [{from,to}]，上限 50 条，30 天自动过期
     lastSummary: "还没有运行过"
   };
 }
@@ -92,42 +91,40 @@ function fmtBytes(n) {
   return n + "B";
 }
 
+// ---------- 面板模式 ----------
 function fmtTime(ts) {
   const d = new Date(ts);
-  const p = function (n) { return (n < 10 ? "0" : "") + n; };
-  return (d.getMonth() + 1) + "/" + d.getDate() + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  const pad = function (n) { return (n < 10 ? "0" : "") + n; };
+  return pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+}
+function restartSummary(st, now) {
+  const list = (st && st.restarts) || [];
+  if (!list.length) return "\n进程断档：暂无记录（每分钟心跳正常）";
+  const dayAgo = now - DAY;
+  const last24 = list.filter(function (r) { return r.to > dayAgo; }).length;
+  const last = list[list.length - 1];
+  const gapMin = Math.round((last.to - last.from) / 60000);
+  let out = "\n进程断档：近24小时 " + last24 + " 次，最近一次 " +
+    fmtTime(last.from) + " → " + fmtTime(last.to) + "（断 " + gapMin + " 分钟）";
+  const recent = list.slice(-5).reverse();
+  if (recent.length > 1) {
+    out += "\n最近断档：" + recent.map(function (r) {
+      return fmtTime(r.to) + " 断" + Math.round((r.to - r.from) / 60000) + "分";
+    }).join("；");
+  }
+  return out;
 }
 
-// ---------- 面板模式 ----------
 if (args.mode === "panel") {
-  const st = loadState();
-  let content = st ? st.lastSummary : "还没有运行过，先确认外部控制器已开启";
-  if (st && Array.isArray(st.history)) {
-    const recent = st.history.filter(function (h) { return Date.now() - h.time < 7 * DAY; }).slice(-5).reverse();
-    if (recent.length) {
-      content += "\n— 最近提醒 —";
-      recent.forEach(function (h) {
-        content += "\n" + fmtTime(h.time) + " " + h.target + (h.port ? ":" + h.port : "") +
-          "（" + h.score + "分）" + h.signals.join("、");
-      });
-    }
+  let st = loadState();
+  if (st && String(args.clear || "0") === "1" && (st.restarts || []).length) {
+    st.restarts = [];
+    saveState(st);
   }
-  // 旧版没存提醒详情，但 alerted 里留有提醒过的主域名和时间，补显示出来
-  if (st && st.alerted) {
-    const inHistory = {};
-    (st.history || []).forEach(function (h) { inHistory[registrableDomain(h.target)] = 1; inHistory[h.target] = 1; });
-    const legacy = Object.keys(st.alerted)
-      .filter(function (k) { return Date.now() - st.alerted[k] < 7 * DAY && !inHistory[k]; })
-      .sort(function (a, b) { return st.alerted[b] - st.alerted[a]; })
-      .slice(0, 5);
-    if (legacy.length) {
-      content += "\n— 旧版提醒（只存了主域名，无分数详情）—";
-      legacy.forEach(function (k) {
-        content += "\n" + fmtTime(st.alerted[k]) + " " + k;
-      });
-    }
-  }
-  $done({ title: "异常连接提醒", content: content });
+  $done({
+    title: "异常连接提醒",
+    content: st ? st.lastSummary + restartSummary(st, Date.now()) : "还没有运行过，先确认外部控制器已开启"
+  });
 } else {
   main();
 }
@@ -135,19 +132,16 @@ if (args.mode === "panel") {
 function main() {
   const now = Date.now();
   const state = loadState() || freshState(now);
-  if (!Array.isArray(state.history)) state.history = [];
-  if (CLEAR_HISTORY) {
-    const had = state.history.length;
-    state.history = [];
-    // 手动清时给反馈；忘了改回 0 时最多每小时提醒一次，不刷屏
-    if (!state.clearWarnedAt || now - state.clearWarnedAt > 60 * 60 * 1000) {
-      state.clearWarnedAt = now;
-      saveState(state);
-      $notification.post("异常连接提醒", had ? "提醒历史已清空" : "提醒历史本来就是空的", "记得把模块设置里的「清空历史」改回 0，不然新提醒也存不下来。");
-    } else {
-      saveState(state);
-    }
+  // 进程心跳：本脚本每分钟跑一次，间隔超过 3 分钟说明扩展进程被系统杀过
+  // （或 Clash 被关/手机关机），记一条断档。只存时间，不存任何连接内容。
+  if (!Array.isArray(state.restarts)) state.restarts = [];
+  if (state.lastRun && now - state.lastRun > 3 * 60 * 1000) {
+    state.restarts.push({ from: state.lastRun, to: now });
+    if (state.restarts.length > 50) state.restarts = state.restarts.slice(-50);
   }
+  state.restarts = state.restarts.filter(function (r) { return now - r.to < 30 * DAY; });
+  state.lastRun = now;
+  saveState(state);
   const learning = now - state.startedAt < LEARN_DAYS * DAY;
 
   const headers = {};
@@ -273,18 +267,6 @@ function main() {
         (learning ? "学习期，还剩约 " + learnLeft + " 天（只记录不提醒）" : "监控中") +
         "\n已知主域名 " + Object.keys(state.known).length + " 个" +
         "\n本次连接 " + conns.length + " 条，累计运行 " + state.runs + " 次";
-      saveState(state);
-
-      // 提醒存进历史，通知错过了也能在面板翻；7 天自动过期，最多留 50 条
-      alerts.forEach(function (a) {
-        state.history.push({
-          time: now, target: a.target, port: a.port,
-          score: a.score, signals: a.signals
-        });
-      });
-      state.history = state.history
-        .filter(function (h) { return now - h.time < 7 * DAY; })
-        .slice(-50);
       saveState(state);
 
       alerts.slice(0, 3).forEach(function (a) {
