@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v4.2（Clash 模块脚本）
+// 中国移动 App 每日签到 v4.3（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -385,11 +385,13 @@ async function mintCookie(forcePath) {
   return { cookie: st.cookie, cached: false, path: path };
 }
 
-async function runCheckin(cred) {
-  const fail = function (msg) { return { lines: [msg], session: null }; };
+// 通用 SSO 登录：给任意活动页换会话（同一 jwt 跨 hub 通用，不同 hub 落不同令牌名）。
+// 成功返回 {actUrl, cookie, loginMethod}，失败返回 {error}。
+async function loginSession(cred, targetActUrl) {
+  const fail = function (msg) { return { error: msg }; };
   // 1. 登录中转页取 sid
   const loginPage = await http({
-    url: BASE + "/qwhdsso/login?dlwmh=true&actUrl=" + encodeURIComponent(ACT_URL),
+    url: BASE + "/qwhdsso/login?dlwmh=true&actUrl=" + encodeURIComponent(targetActUrl),
     headers: { "User-Agent": UA, "Accept-Language": "zh-CN,zh-Hans;q=0.9" },
     timeout: 15
   });
@@ -502,6 +504,14 @@ async function runCheckin(cred) {
   const cm = /([A-Z_]*SESSION_TOKEN=[^;]+)/.exec(setCookie);
   if (!cm) return fail("未取得活动会话令牌，会话兑换失败");
   const cookie = cm[1];
+  return { actUrl: actUrl, cookie: cookie, loginMethod: loginMethod };
+}
+
+async function runCheckin(cred) {
+  const fail = function (msg) { return { lines: [msg], session: null }; };
+  const sess = await loginSession(cred, ACT_URL);
+  if (sess.error) return fail(sess.error);
+  const actUrl = sess.actUrl, cookie = sess.cookie, loginMethod = sess.loginMethod;
 
   // 4. 查签到状态
   async function markStatus() {
@@ -592,6 +602,161 @@ async function runCheckin(cred) {
   return { lines: lines, session: { actUrl: actUrl, cookie: cookie } };
 }
 
+
+// ---- 周三充值日拼图（hlwyxhdhub，移植自 mli84/cmcc_wed.py 的低风险子集）----
+// 做任务攒抽奖次数 -> 抽拼图 -> 集齐领折扣话费券（95折4片/9折6片/8折9片）。
+// 只做直接上报能过的任务；邀请助力/真实充值/浏览签到页不代做；不做周三秒杀。
+const WED_ACT_URL = BASE + "/hlwyxhdhub/act-wedrecharge/1024101716" +
+  "?pageId=1849008675699650560&channelId=P00000093619";
+const WED_API = BASE + "/hlwyxhdhub/api/wedrecharge";
+const WED_TIERS = { dp1: "95折话费券", dp2: "9折话费券", dp3: "8折话费券" };
+const WED_RECEIVE = { 1: "r6", 2: "r5", 3: "r4" };
+const WED_SKIP = { yqyh: 1, czhf: 1, llym: 1, dlhd: 1 };
+
+async function runWed(cred) {
+  const lines = [];
+  const sess = await loginSession(cred, WED_ACT_URL);
+  if (sess.error) return ["周三充值日：登录失败（" + sess.error + "）"];
+  async function wed(path, payload) {
+    const r = await http({
+      method: "POST", url: WED_API + "/" + path,
+      headers: apiHeaders(sess.actUrl, sess.cookie),
+      body: JSON.stringify(payload || {}), timeout: 15
+    });
+    if (r.err) return { code: "NET", msg: r.err };
+    try { return JSON.parse(r.data); }
+    catch (e) { return { code: "BADJSON", msg: "响应不是 JSON" }; }
+  }
+  function puzzleText(state) {
+    const pics = state.pictureList || {};
+    const out = [];
+    Object.keys(pics).sort(function (a, b) { return a - b; }).forEach(function (idx) {
+      const pieces = pics[idx] || {};
+      const keys = Object.keys(pieces);
+      const have = keys.filter(function (k) { return parseInt(pieces[k], 10) >= 1; }).length;
+      out.push("拼图" + idx + "（" + (WED_TIERS["dp" + idx] || ("dp" + idx)) + "）" +
+        have + "/" + keys.length + (keys.length && have === keys.length ? " 已集齐" : ""));
+    });
+    return out.join("，");
+  }
+  function complete(pieces) {
+    const keys = Object.keys(pieces || {});
+    return keys.length > 0 && keys.every(function (k) { return parseInt(pieces[k], 10) >= 1; });
+  }
+
+  const info = await wed("queryActivityInfo");
+  if (String(info.code) !== "0")
+    return ["周三充值日：活动接口返回 " + info.code + " " + (info.msg || "") + "，本轮跳过"];
+  let state = (await wed("queryPictureActInfo")).data || {};
+  const tasks = (await wed("taskList")).data || [];
+
+  // 做任务（直接上报；失败如实报，不走 jt 握手）
+  let didTasks = 0;
+  for (const t of tasks) {
+    if (WED_SKIP[t.taskId] || t.status === 2) continue;
+    if (typeof t.requireTimes === "number" && t.requireTimes > 0 &&
+        (t.completedTimes || 0) >= t.requireTimes) continue;
+    const r = await wed("finishTask", { taskId: t.taskId });
+    if (String(r.code) === "0") didTasks++;
+    else lines.push("周三充值日任务「" + (t.title || t.taskId) + "」上报未过：" +
+      r.code + " " + (r.msg || ""));
+  }
+  if (didTasks) lines.push("周三充值日：代做任务 " + didTasks + " 项");
+
+  // 抽光次数（当前拼图集齐则收手，不浪费）
+  let draws = 0;
+  for (let i = 0; i < 30; i++) {
+    state = (await wed("queryPictureActInfo")).data || {};
+    const times = parseInt(state.drawTimes || 0, 10);
+    if (!(times > 0)) break;
+    const active = parseInt(state.activeIndex || 1, 10);
+    const pieces = (state.pictureList || {})[String(active)] || {};
+    if (complete(pieces)) break;
+    const r = await wed("drawPicture", { round: "dp" + active });
+    if (String(r.code) !== "0") {
+      lines.push("周三充值日抽奖停止：" + r.code + " " + (r.msg || ""));
+      break;
+    }
+    draws++;
+  }
+  state = (await wed("queryPictureActInfo")).data || {};
+  lines.push("周三充值日：本次抽 " + draws + " 次，剩余 " + (state.drawTimes || 0) +
+    " 次；" + puzzleText(state));
+
+  // 集齐自动领取
+  const pics = state.pictureList || {};
+  for (const idx of Object.keys(pics).sort(function (a, b) { return a - b; })) {
+    if (!complete(pics[idx]) || !WED_RECEIVE[idx]) continue;
+    const r = await wed("receiveNew", { round: WED_RECEIVE[idx] });
+    const label = WED_TIERS["dp" + idx] || ("拼图" + idx);
+    if (String(r.code) === "0") lines.push("周三充值日：" + label + " 已领取");
+    else if ((r.msg || "").indexOf("已领取") !== -1) lines.push("周三充值日：" + label + " 已领取过");
+    else lines.push("周三充值日：" + label + " 领取失败：" + r.code + " " + (r.msg || ""));
+  }
+  return lines;
+}
+
+// ---- 评价有礼（qwhdhub assess，移植自 mli84/cmcc_rate.py）----
+// 每周满分评价 +10 评价币，攒够自动兑 2 元话费券（20 币，每月限兑次数以服务端为准）。
+// 参考实现注：该期活动 2026-12-31 结束；新一期未开时接口报错，本轮如实报一行跳过。
+const RATE_ACT_URL = BASE + "/qwhdhub/assess/1024071116" +
+  "?A_C_CODE=mbQ0p2z44K&channelId=P00000054182&yx=1182211444";
+
+async function runRate(cred) {
+  const lines = [];
+  const sess = await loginSession(cred, RATE_ACT_URL);
+  if (sess.error) return ["评价有礼：登录失败（" + sess.error + "）"];
+  async function req(method, path, params) {
+    let url = BASE + "/qwhdhub" + path;
+    const opts = { method: method, headers: apiHeaders(sess.actUrl, sess.cookie), timeout: 15 };
+    if (method === "GET" && params) {
+      url += "?" + Object.keys(params).map(function (k) {
+        return k + "=" + encodeURIComponent(params[k]);
+      }).join("&");
+    } else if (method === "POST") opts.body = JSON.stringify(params || {});
+    opts.url = url;
+    const r = await http(opts);
+    if (r.err) return { code: "NET", msg: r.err };
+    try { return JSON.parse(r.data); }
+    catch (e) { return { code: "BADJSON", msg: "响应不是 JSON" }; }
+  }
+
+  const st = (await req("GET", "/assess/markStatus")).data || {};
+  if (st.chance) {
+    const r = await req("GET", "/assess/assess", { score: 10, time: Date.now() });
+    lines.push(r.code === "SUCCESS"
+      ? "评价有礼：满分评价成功，+10 评价币"
+      : "评价有礼：评价失败 " + r.code + " " + (r.msg || ""));
+  } else if (st.score !== undefined) {
+    lines.push("评价有礼：本周已评过（" + st.score + " 分）");
+  } else {
+    return ["评价有礼：活动状态查不到（可能本期已结束），本轮跳过"];
+  }
+
+  const acc = (await req("POST", "/account/query")).data || {};
+  const info = (await req("GET", "/activity/info")).data || {};
+  const pz = (await req("GET", "/assess/prizeStatus")).data || {};
+  const statusMap = pz.prizeStatusHashMap || {};
+  lines.push("评价币余额 " + (acc.balance !== undefined ? acc.balance : "?") +
+    "，剩余兑换次数 " + (pz.remain !== undefined ? pz.remain : "?"));
+
+  const prizes = (info.prizes || []).filter(function (p) {
+    return statusMap[String(p.id)] !== undefined;
+  });
+  const meta = prizes.filter(function (p) {
+    return String(p.name || "").trim() === "2元话费券";
+  })[0] || prizes.filter(function (p) {
+    return String(p.name || "").indexOf("话费") !== -1;
+  })[0];
+  if (meta && typeof acc.balance === "number" &&
+      acc.balance >= (meta.exchangePrice || 0) && (pz.remain || 0) > 0) {
+    const r = await req("GET", "/assess/redeem", { prizeId: meta.id, time: Date.now() });
+    lines.push(r.code === "SUCCESS"
+      ? "评价有礼：已兑换 " + meta.name + "（" + meta.exchangePrice + " 币），券 48 小时内到账"
+      : "评价有礼：兑换失败 " + r.code + " " + (r.msg || ""));
+  }
+  return lines;
+}
 
 // ---- AI 豆兑话费券（与签到同会话）----
 async function runGold(session) {
@@ -915,6 +1080,12 @@ if (typeof $request !== "undefined" && $request && $request.url) {
           if (result.session) {
             try { lines.push.apply(lines, await runGold(result.session)); }
             catch (e) { lines.push("AI豆兑换：运行异常 " + (e && e.message || e)); }
+          }
+          if (result.session) {
+            try { lines.push.apply(lines, await runWed(cred)); }
+            catch (e) { lines.push("周三充值日：运行异常 " + (e && e.message || e)); }
+            try { lines.push.apply(lines, await runRate(cred)); }
+            catch (e) { lines.push("评价有礼：运行异常 " + (e && e.message || e)); }
           }
           const coc3 = $persistentStore.read(KEY_COC3);
           if (coc3) {
