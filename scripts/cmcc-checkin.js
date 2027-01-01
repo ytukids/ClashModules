@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v4.0（Clash 模块脚本）
+// 中国移动 App 每日签到 v4.2（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -312,7 +312,17 @@ async function mintCookie(forcePath) {
   });
   const tsMs = String(Date.now());
   const nonce = String(10000000 + Math.floor(Math.random() * 90000000));
-  const path = forcePath || tplMeta.src || "/biz-orange/LN/uamonekeylogin/autoLogin";
+  let path = forcePath || tplMeta.src || "/biz-orange/LN/uamonekeylogin/autoLogin";
+
+  // 短信线模板（uamrandcodelogin）现签出的会话只有 JSESSIONID、活动页不认，
+
+  // 还白白消耗一次现签额度、把紧接着的一键线现签撞进 233031 频繁风控。
+
+  // 2027-01-01 实测后改：短信线模板直接走一键登录线现签，只打一次。
+
+  if (path.indexOf("uamrandcodelogin") !== -1)
+
+    path = "/biz-orange/LN/uamonekeylogin/autoLogin";
   const mintUrl = "https://client.app.coc.10086.cn" + path;
   const xtoken = aesCbcEncrypt("bAIgvwAuA4tbDr9d", "9791027341711819",
     tpl.xk + "_" + path + "_" + tsMs + "_" + nonce);
@@ -372,7 +382,7 @@ async function mintCookie(forcePath) {
   st.cookieTs = Date.now();
   delete st.blockedUntil; delete st.code;
   $persistentStore.write(JSON.stringify(st), KEY_MINT);
-  return { cookie: st.cookie, cached: false };
+  return { cookie: st.cookie, cached: false, path: path };
 }
 
 async function runCheckin(cred) {
@@ -457,7 +467,11 @@ async function runCheckin(cred) {
       } else {
         mintError = "现签会话登录仍失败（Cookie段：" +
           mint.cookie.split(";").map(function (x) { return x.split("=")[0].trim(); }).join(",") + "）";
-        const mint2 = await mintCookie("/biz-orange/LN/uamonekeylogin/autoLogin");
+        const mint2 = (mint.path && mint.path.indexOf("uamonekeylogin") !== -1)
+
+          ? { error: "已走一键登录线，不再重复现签" }
+
+          : await mintCookie("/biz-orange/LN/uamonekeylogin/autoLogin");
         if (mint2.cookie) {
           const r4 = await tryLogin(null, mint2.cookie);
           if (!r4.err && okLogin(r4.json)) {
