@@ -55,7 +55,6 @@ function freshState(now) {
     known: {},        // 主域名 -> 首次见到时间
     alerted: {},      // 主域名/IP -> 上次提醒时间
     sightings: {},    // 目标 -> 最近出现时间数组（心跳检测）
-    restarts: [],     // 进程断档记录 [{from,to}]，上限 50 条，30 天自动过期
     lastSummary: "还没有运行过"
   };
 }
@@ -92,38 +91,12 @@ function fmtBytes(n) {
 }
 
 // ---------- 面板模式 ----------
-function fmtTime(ts) {
-  const d = new Date(ts);
-  const pad = function (n) { return (n < 10 ? "0" : "") + n; };
-  return pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
-}
-function restartSummary(st, now) {
-  const list = (st && st.restarts) || [];
-  if (!list.length) return "\n进程断档：暂无记录（每分钟心跳正常）";
-  const dayAgo = now - DAY;
-  const last24 = list.filter(function (r) { return r.to > dayAgo; }).length;
-  const last = list[list.length - 1];
-  const gapMin = Math.round((last.to - last.from) / 60000);
-  let out = "\n进程断档：近24小时 " + last24 + " 次，最近一次 " +
-    fmtTime(last.from) + " → " + fmtTime(last.to) + "（断 " + gapMin + " 分钟）";
-  const recent = list.slice(-5).reverse();
-  if (recent.length > 1) {
-    out += "\n最近断档：" + recent.map(function (r) {
-      return fmtTime(r.to) + " 断" + Math.round((r.to - r.from) / 60000) + "分";
-    }).join("；");
-  }
-  return out;
-}
-
 if (args.mode === "panel") {
-  let st = loadState();
-  if (st && String(args.clear || "0") === "1" && (st.restarts || []).length) {
-    st.restarts = [];
-    saveState(st);
-  }
+  const st = loadState();
+  if (st && st.restarts) { delete st.restarts; saveState(st); }
   $done({
     title: "异常连接提醒",
-    content: st ? st.lastSummary + restartSummary(st, Date.now()) : "还没有运行过，先确认外部控制器已开启"
+    content: st ? st.lastSummary : "还没有运行过，先确认外部控制器已开启"
   });
 } else {
   main();
@@ -132,16 +105,7 @@ if (args.mode === "panel") {
 function main() {
   const now = Date.now();
   const state = loadState() || freshState(now);
-  // 进程心跳：本脚本每分钟跑一次，间隔超过 3 分钟说明扩展进程被系统杀过
-  // （或 Clash 被关/手机关机），记一条断档。只存时间，不存任何连接内容。
-  if (!Array.isArray(state.restarts)) state.restarts = [];
-  if (state.lastRun && now - state.lastRun > 3 * 60 * 1000) {
-    state.restarts.push({ from: state.lastRun, to: now });
-    if (state.restarts.length > 50) state.restarts = state.restarts.slice(-50);
-  }
-  state.restarts = state.restarts.filter(function (r) { return now - r.to < 30 * DAY; });
-  state.lastRun = now;
-  saveState(state);
+  if (state.restarts) delete state.restarts;
   const learning = now - state.startedAt < LEARN_DAYS * DAY;
 
   const headers = {};
