@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v4.4（Clash 模块脚本）
+// 中国移动 App 每日签到 v4.5（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -1089,13 +1089,27 @@ if (typeof $request !== "undefined" && $request && $request.url) {
             try { lines.push.apply(lines, await runRate(cred)); }
             catch (e) { lines.push("评价有礼：运行异常 " + (e && e.message || e)); }
           }
+          // 豆苗凭证：先用抓取的 coc3；失效或没抓到时，用 autoLogin
+          // 现签会话直接当 ticket（与 App 冷启动 cache_server 那串同构，
+          // 参考 cmcc_seed.py 实测可换 userLoginV2 token），不用进 App。
+          // 现签走 mintCookie 的 8 小时缓存/冷却/风控静默，不额外连打。
+          let seedLines = null;
           const coc3 = $persistentStore.read(KEY_COC3);
           if (coc3) {
-            try { lines.push.apply(lines, await runSeed(coc3)); }
-            catch (e) { lines.push("豆苗：运行异常 " + (e && e.message || e)); }
-          } else {
-            lines.push("豆苗：未抓到凭证，进中国移动 App 首页刷新一次");
+            try { seedLines = await runSeed(coc3); }
+            catch (e) { seedLines = ["豆苗：运行异常 " + (e && e.message || e)]; }
           }
+          if (!seedLines || (seedLines.length === 1 &&
+              seedLines[0].indexOf("豆苗：凭证失效") === 0)) {
+            const mint = await mintCookie();
+            if (mint.cookie) {
+              try { seedLines = await runSeed(mint.cookie); }
+              catch (e) { seedLines = ["豆苗：运行异常 " + (e && e.message || e)]; }
+            } else if (!seedLines) {
+              seedLines = ["豆苗：未抓到凭证且现签不可用（" + mint.error + "）"];
+            }
+          }
+          lines.push.apply(lines, seedLines);
           return lines.join("\n");
         })().then(function (text) {
           notify("", text);
