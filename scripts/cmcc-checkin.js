@@ -382,7 +382,9 @@ async function mintCookie(forcePath) {
   st.cookieTs = Date.now();
   delete st.blockedUntil; delete st.code;
   $persistentStore.write(JSON.stringify(st), KEY_MINT);
-  return { cookie: st.cookie, cached: false, path: path };
+  const rawDiag = "响应头[" + Object.keys(r.resp.headers || {}).join(",") + "] Set-Cookie长" +
+    setCookie.length + " 含UID:" + (/UID=/.test(setCookie) ? "是" : "否");
+  return { cookie: st.cookie, cached: false, path: path, rawDiag: rawDiag };
 }
 
 // 通用 SSO 登录：给任意活动页换会话（同一 jwt 跨 hub 通用，不同 hub 落不同令牌名）。
@@ -468,7 +470,7 @@ async function loginSession(cred, targetActUrl) {
         mintError = "缓存会话已失效，已清除";
       } else {
         mintError = "现签会话登录仍失败（Cookie段：" +
-          mint.cookie.split(";").map(function (x) { return x.split("=")[0].trim(); }).join(",") + "）";
+          mint.cookie.split(";").map(function (x) { return x.split("=")[0].trim(); }).join(",") + "；" + (mint.rawDiag || "") + "）";
         const mint2 = (mint.path && mint.path.indexOf("uamonekeylogin") !== -1)
 
           ? { error: "已走一键登录线，不再重复现签" }
