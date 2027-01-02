@@ -1,0 +1,11 @@
+#!name=中国电信接口探针
+#!desc=v0.1：摸清电信 App 金豆/签到接口。只记录请求 host+path，不记参数和凭证，上限 80 条、7 天过期。导入后打开电信 App 进金豆/签到/任务页逛一圈，再手动运行「电信探针清单」截图发回。删模块前面板「清空记录」填 1 手动运行一次，不留孤儿数据。
+#!arguments=clear:0
+#!arguments-desc=清空记录：填 1 后手动运行「电信探针清单」，删除全部记录；平时保持 0。
+
+[Script]
+中国电信探针抓取 = type=http-request, pattern=^https://[^/]*\.(189\.cn|bestpay\.com\.cn|bestpay\.cn)/, requires-body=false, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/scripts/telecom-probe.js?v=01
+电信探针清单 = type=cron, cronexp="0 0 1 1 *", timeout=30, argument=clear={{{clear}}}, script-path=https://raw.githubusercontent.com/ytukids/ClashModules/main/scripts/telecom-probe.js?v=01
+
+[MITM]
+hostname = %APPEND% *.189.cn, *.bestpay.com.cn, *.bestpay.cn
