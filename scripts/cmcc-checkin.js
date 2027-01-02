@@ -1,4 +1,4 @@
-// 中国移动 App 每日签到 v4.3（Clash 模块脚本）
+// 中国移动 App 每日签到 v4.4（Clash 模块脚本）
 // 抓取模式：打开中国移动 App 签到页时，从 wx.10086.cn/qwhdsso/appTokenLogin
 //   请求体里取 token/provinceCode/cityCode/userCheckId 存本地（不打日志、不外发）。
 // 定时模式：每天用该凭证走 SSO 换活动会话，查签到状态，未签则签到，
@@ -370,7 +370,7 @@ async function mintCookie(forcePath) {
   const pairs = [], seenName = {};
   const attr = { expires:1, path:1, domain:1, "max-age":1, secure:1, httponly:1, samesite:1 };
   let mm;
-  const re = /(?:^|,\s*)([A-Za-z0-9_-]+)=([^;,]+)/g;
+  const re = /(?:^|[,;\n]\s*)([A-Za-z0-9_-]+)=([^;,\n]+)/g; // Clash 可能把多个 Set-Cookie 用分号/换行合并，旧正则只认逗号分隔会丢 UID 段
   while ((mm = re.exec(setCookie)) !== null) {
     const name = mm[1];
     if (attr[name.toLowerCase()] || seenName[name]) continue;
